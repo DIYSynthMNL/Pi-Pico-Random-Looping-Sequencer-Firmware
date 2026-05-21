@@ -114,6 +114,10 @@ constexpr int          kDigInModeCount    = 4;
 constexpr const char*  kStepDirNames[]    = { "Fwd", "Rev", "Pend", "Rand" };
 constexpr int          kStepDirCount      = 4;
 
+// OLED font labels — index = seq::FontId value.
+constexpr const char*  kFontNames[]       = { "Classic", "Spleen", "X11", "ProFont" };
+constexpr int          kFontCount         = 4;
+
 // Step rate options — how long each step is relative to the incoming
 // clock. Replaces the v0.8 "ClkDiv" / "ClkMult" pair. Internally maps
 // to (divider, multiplier) — the engine still uses those fields but
@@ -150,6 +154,7 @@ seq::MenuListView         g_clock_menu;
 seq::MenuListView         g_pitch_menu;
 seq::MenuListView         g_probs_menu;
 seq::MenuListView         g_actions_menu;
+seq::MenuListView         g_settings_menu;
 
 seq::SingleSelectItem*    g_scale_item        = nullptr;
 seq::NumericalItem*       g_cv_prob_item      = nullptr;
@@ -167,6 +172,7 @@ seq::ToggleItem*          g_run_item          = nullptr;  // audit 2f
 seq::GridSelectItem*      g_cv_source_item    = nullptr;
 seq::GridSelectItem*      g_dig_in_item       = nullptr;  // audit 2e
 seq::GridSelectItem*      g_step_dir_item     = nullptr;
+seq::GridSelectItem*      g_font_item         = nullptr;  // Settings: OLED font
 
 // Stateless — one shared instance for every submenu's "< Back" row.
 seq::BackItem             g_back_item;
@@ -176,6 +182,7 @@ std::vector<seq::MenuItem*> g_clock_items;
 std::vector<seq::MenuItem*> g_pitch_items;
 std::vector<seq::MenuItem*> g_probs_items;
 std::vector<seq::MenuItem*> g_actions_items;
+std::vector<seq::MenuItem*> g_settings_items;
 
 // Sim-only: fire a single digital-in rising/falling edge on the
 // Sequencer when the user presses D. Matches the manual-pulse pattern.
@@ -916,6 +923,7 @@ static void SaveStateLocked() {
   std::fprintf(f, "cv_source_idx=%d\n",   g_cv_source_item  ? g_cv_source_item->selected_index() : 0);
   std::fprintf(f, "dig_in_idx=%d\n",      g_dig_in_item     ? g_dig_in_item->selected_index() : 1);
   std::fprintf(f, "step_dir_idx=%d\n",    g_step_dir_item   ? g_step_dir_item->selected_index() : 0);
+  std::fprintf(f, "font_idx=%d\n",        g_font_item       ? g_font_item->selected_index() : 1);
   // Sim
   std::fprintf(f, "clock_running=%d\n",        g_clock_running.load() ? 1 : 0);
   std::fprintf(f, "bpm=%d\n",                  g_bpm.load());
@@ -983,6 +991,7 @@ static void LoadStateLocked() {
     else if (!std::strcmp(key, "cv_source_idx"))   { if (g_cv_source_item)  g_cv_source_item->set_selected_index(i()); }
     else if (!std::strcmp(key, "dig_in_idx"))      { if (g_dig_in_item)     g_dig_in_item->set_selected_index(i()); }
     else if (!std::strcmp(key, "step_dir_idx"))    { if (g_step_dir_item)   g_step_dir_item->set_selected_index(i()); }
+    else if (!std::strcmp(key, "font_idx"))        { if (g_font_item)       g_font_item->set_selected_index(i()); }
     else if (!std::strcmp(key, "clock_running"))   { g_clock_running.store(i() != 0); }
     else if (!std::strcmp(key, "bpm"))             { g_bpm.store(i()); }
     else if (!std::strcmp(key, "audition_enabled")) { g_audition_enabled.store(i() != 0); }
@@ -1046,12 +1055,13 @@ class MainMenuView : public seq::View {
     const bool playing = g_run_item ? g_run_item->value() : false;
     DrawBanner(oled, playing, highlighted_ == 0);
     DrawTiles (oled);
+    DrawSettingsTile(oled);
   }
 
   void OnRotate(int delta) override {
     highlighted_ += delta;
     if (highlighted_ < 0) highlighted_ = 0;
-    if (highlighted_ > 4) highlighted_ = 4;
+    if (highlighted_ > 5) highlighted_ = 5;
   }
 
   void OnPress() override {
@@ -1066,23 +1076,26 @@ class MainMenuView : public seq::View {
       }
       return;
     }
-    seq::MenuListView* targets[4] = {
-      &g_clock_menu, &g_pitch_menu, &g_probs_menu, &g_actions_menu
+    seq::MenuListView* targets[5] = {
+      &g_clock_menu, &g_pitch_menu, &g_probs_menu, &g_actions_menu,
+      &g_settings_menu
     };
     if (stack()) stack()->Push(targets[highlighted_ - 1]);
   }
 
-  // 1..9 jump for number keys (1=play, 2-5 = category tiles).
+  // Number-key jump: 1=play banner, 2-5 = category tiles, 6 = settings.
   void JumpTo(int idx) {
-    if (idx < 0 || idx > 4) return;
+    if (idx < 0 || idx > 5) return;
     highlighted_ = idx;
   }
 
  private:
-  static constexpr int kBannerH    = 22;
-  static constexpr int kTileTop    = 24;
-  static constexpr int kTileH      = 20;
-  static constexpr int kTileW      = 64;
+  static constexpr int kBannerH      = 18;
+  static constexpr int kTileTop      = 20;
+  static constexpr int kTileH        = 13;
+  static constexpr int kTileW        = 64;
+  static constexpr int kSettingsTop  = 47;
+  static constexpr int kSettingsH    = 14;
 
   static void DrawBanner(seq::FakeOled& oled, bool playing, bool highlighted) {
     if (highlighted) {
@@ -1091,10 +1104,33 @@ class MainMenuView : public seq::View {
       oled.Rect(0, 0, 128, kBannerH);
     }
     const bool ink_on = !highlighted;
-    icons::Draw(oled, playing ? icons::kStop : icons::kPlay, 8, 7, ink_on);
+    const int  cy = (kBannerH - 8) / 2;
+    icons::Draw(oled, playing ? icons::kStop : icons::kPlay, 8, cy, ink_on);
     const char* label = playing ? "STOP" : "PLAY";
     const int label_w = static_cast<int>(std::strlen(label)) * 6;
-    oled.Text((128 - label_w) / 2, 7, label, ink_on);
+    oled.Text((128 - label_w) / 2, cy, label, ink_on);
+  }
+
+  // Full-width SETTINGS tile below the 2x2 category grid.
+  void DrawSettingsTile(seq::FakeOled& oled) const {
+    const bool sel = (highlighted_ == 5);
+    if (sel) {
+      oled.FillRect(0, kSettingsTop, 128, kSettingsH, true);
+      const uint32_t phase = NowMs() % 1500;
+      const int halo = (phase < 200) ? 1 : (phase < 400) ? 2 : 0;
+      if (halo > 0) {
+        oled.Rect(-halo, kSettingsTop - halo,
+                  128 + halo * 2, kSettingsH + halo * 2);
+      }
+    } else {
+      oled.Rect(0, kSettingsTop, 128, kSettingsH);
+    }
+    const bool ink_on = !sel;
+    const int  cy = kSettingsTop + (kSettingsH - 8) / 2;
+    icons::Draw(oled, icons::kReset, 8, cy, ink_on);
+    const char* label = "SETTINGS";
+    const int label_w = static_cast<int>(std::strlen(label)) * 6;
+    oled.Text((128 - label_w) / 2, cy, label, ink_on);
   }
 
   void DrawTiles(seq::FakeOled& oled) const {
@@ -1174,6 +1210,14 @@ static void OnMenuCommit(void* /*user*/) {
   g_sparams.digital_in_mode    = static_cast<seq::DigitalInMode>(
       g_dig_in_item->selected_index());
 
+  // Settings: apply the chosen OLED font globally.
+  if (g_font_item) {
+    const int fi = g_font_item->selected_index();
+    if (fi >= 0 && fi < static_cast<int>(seq::FontId::Count)) {
+      seq::FakeOled::SetFont(static_cast<seq::FontId>(fi));
+    }
+  }
+
   g_sequencer.voice(0).SetParams(g_vparams);
   RebuildScale_locked();   // also re-applies g_sparams via Sequencer::SetParams
   SaveStateLocked();        // persist after every menu commit
@@ -1250,6 +1294,10 @@ static void BuildMenu() {
       "StepDir", kStepDirNames, kStepDirCount,
       static_cast<int>(seq::StepDirection::Forward),
       /*cols=*/2);
+  g_font_item         = new seq::GridSelectItem(
+      "OLED Font", kFontNames, kFontCount,
+      static_cast<int>(seq::FakeOled::Font()),
+      /*cols=*/1);
 
   // ---- Category submenus ----
   // Each submenu opens with a "< Back" row so the navigation is
@@ -1266,21 +1314,27 @@ static void BuildMenu() {
   g_actions_items = {
     &g_back_item, g_clear_cv_item, g_clear_trig_item,
   };
+  g_settings_items = {
+    &g_back_item, g_font_item,
+  };
   // Breadcrumb titles so the user knows where they are in the hierarchy.
-  g_clock_menu  .SetTitle("Main > Clock");
-  g_pitch_menu  .SetTitle("Main > Pitch");
-  g_probs_menu  .SetTitle("Main > Probs");
-  g_actions_menu.SetTitle("Main > Actions");
-  g_clock_menu  .SetItems(g_clock_items.data(),   static_cast<int>(g_clock_items.size()));
-  g_pitch_menu  .SetItems(g_pitch_items.data(),   static_cast<int>(g_pitch_items.size()));
-  g_probs_menu  .SetItems(g_probs_items.data(),   static_cast<int>(g_probs_items.size()));
-  g_actions_menu.SetItems(g_actions_items.data(), static_cast<int>(g_actions_items.size()));
+  g_clock_menu   .SetTitle("Main > Clock");
+  g_pitch_menu   .SetTitle("Main > Pitch");
+  g_probs_menu   .SetTitle("Main > Probs");
+  g_actions_menu .SetTitle("Main > Actions");
+  g_settings_menu.SetTitle("Main > Settings");
+  g_clock_menu   .SetItems(g_clock_items.data(),    static_cast<int>(g_clock_items.size()));
+  g_pitch_menu   .SetItems(g_pitch_items.data(),    static_cast<int>(g_pitch_items.size()));
+  g_probs_menu   .SetItems(g_probs_items.data(),    static_cast<int>(g_probs_items.size()));
+  g_actions_menu .SetItems(g_actions_items.data(),  static_cast<int>(g_actions_items.size()));
+  g_settings_menu.SetItems(g_settings_items.data(), static_cast<int>(g_settings_items.size()));
   // Same commit callback on every menu — any commit anywhere syncs all
   // params into the engine.
-  g_clock_menu  .SetCommitCallback(&OnMenuCommit, nullptr);
-  g_pitch_menu  .SetCommitCallback(&OnMenuCommit, nullptr);
-  g_probs_menu  .SetCommitCallback(&OnMenuCommit, nullptr);
-  g_actions_menu.SetCommitCallback(&OnMenuCommit, nullptr);
+  g_clock_menu   .SetCommitCallback(&OnMenuCommit, nullptr);
+  g_pitch_menu   .SetCommitCallback(&OnMenuCommit, nullptr);
+  g_probs_menu   .SetCommitCallback(&OnMenuCommit, nullptr);
+  g_actions_menu .SetCommitCallback(&OnMenuCommit, nullptr);
+  g_settings_menu.SetCommitCallback(&OnMenuCommit, nullptr);
 
   // Main menu doesn't use a MenuListView any more — it's rendered as
   // a graphical MainMenuView (defined below, with a PLAY banner + 2x2
@@ -1676,7 +1730,8 @@ static void DoEncoderLongPress() {
 static seq::MenuListView* TopMenuList() {
   seq::View* top = g_views.top();
   seq::MenuListView* candidates[] = {
-    &g_clock_menu, &g_pitch_menu, &g_probs_menu, &g_actions_menu
+    &g_clock_menu, &g_pitch_menu, &g_probs_menu, &g_actions_menu,
+    &g_settings_menu
   };
   for (auto* m : candidates) if (m == top) return m;
   return nullptr;
@@ -1968,6 +2023,8 @@ static void RenderQuickNavWindow() {
   if (ImGui::Button("Probs",   ImVec2(100, 0))) DoOpenSubmenu(&g_probs_menu);
   ImGui::SameLine();
   if (ImGui::Button("Actions", ImVec2(100, 0))) DoOpenSubmenu(&g_actions_menu);
+  ImGui::SameLine();
+  if (ImGui::Button("Settings",ImVec2(100, 0))) DoOpenSubmenu(&g_settings_menu);
 
   ImGui::SeparatorText("Menu shortcuts (only when a menu is on top)");
   const bool in_menu = (TopMenuList() != nullptr);
@@ -2278,6 +2335,7 @@ int main() {
   delete g_start_note_item;  delete g_step_rate_item;
   delete g_clear_cv_item;    delete g_clear_trig_item;
   delete g_run_item;         delete g_cv_source_item;
-  delete g_dig_in_item;
+  delete g_dig_in_item;      delete g_step_dir_item;
+  delete g_font_item;
   return 0;
 }
