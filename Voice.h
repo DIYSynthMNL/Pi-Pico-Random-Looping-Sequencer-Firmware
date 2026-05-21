@@ -84,6 +84,13 @@ struct VoiceParams {
   // number_of_steps, rotated right by euclid_rotate steps.
   int  euclid_pulses      = 0;
   int  euclid_rotate      = 0;
+
+  // Per-step mutation locks, one mask per domain. Bit i set → step i is
+  // frozen against that kind of random mutation: cv_lock_mask blocks
+  // cv_change, trig_lock_mask blocks trig_change. Independent, so you
+  // can anchor the melody while the rhythm drifts (or vice versa).
+  uint16_t cv_lock_mask   = 0;
+  uint16_t trig_lock_mask = 0;
 };
 
 class Voice {

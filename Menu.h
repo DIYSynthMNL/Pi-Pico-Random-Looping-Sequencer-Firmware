@@ -347,6 +347,25 @@ class GridSelectItem : public MenuItem {
   int                cols_;
 };
 
+// A 16-step binary mutation-lock map. Pressing the row opens a grid
+// editor (StepLockEditView) where each cell toggles whether that step
+// is frozen against random CV/trig mutation. Stored as a 16-bit mask,
+// bit i = step i locked.
+class StepLockItem : public MenuItem {
+ public:
+  explicit StepLockItem(const char* name) : name_(name) {}
+  const char* name() const override { return name_; }
+  // Reuses the GridSelect type-hint icon — it's a grid editor.
+  MenuItemKind kind() const override { return MenuItemKind::GridSelect; }
+  void  Repr(char* out, int cap) const override;
+  View* OnPressInList(ViewStack& stack, MenuListView& list) override;
+  uint16_t mask() const { return mask_; }
+  void     set_mask(uint16_t m) { mask_ = m; }
+ private:
+  const char* name_;
+  uint16_t    mask_ = 0;
+};
+
 // ============================================================
 //  Editor views — pushed by NumericalItem / SingleSelectItem
 // ============================================================
@@ -399,6 +418,24 @@ class GridSelectEditView : public View {
   GridSelectItem* item_;
   MenuListView*   parent_;
   int             draft_index_;
+};
+
+// 16-cell grid editor for a StepLockItem. Rotate moves the cursor over
+// the 8x2 step grid; press toggles the lock at the cursor and commits
+// live (so the parent menu's commit callback fires per toggle);
+// long-press exits via the default View::OnLongPress.
+class StepLockEditView : public View {
+ public:
+  StepLockEditView(StepLockItem* item, MenuListView* parent)
+      : item_(item), parent_(parent), draft_mask_(item->mask()) {}
+  void Draw(FakeOled& oled) const override;
+  void OnRotate(int delta) override;
+  void OnPress() override;
+ private:
+  StepLockItem* item_;
+  MenuListView* parent_;
+  uint16_t      draft_mask_;
+  int           cursor_ = 0;
 };
 
 }  // namespace seq

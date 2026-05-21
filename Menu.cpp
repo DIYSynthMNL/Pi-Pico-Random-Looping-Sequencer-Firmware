@@ -609,4 +609,58 @@ void SingleSelectEditView::Draw(FakeOled& oled) const {
   }
 }
 
+// ============================================================
+//  StepLockItem / StepLockEditView
+// ============================================================
+void StepLockItem::Repr(char* out, int cap) const {
+  int locked = 0;
+  for (int i = 0; i < 16; ++i) if (mask_ & (1u << i)) ++locked;
+  std::snprintf(out, cap, "%s:%d", name_, locked);
+}
+
+View* StepLockItem::OnPressInList(ViewStack& /*stack*/, MenuListView& list) {
+  return new StepLockEditView(this, &list);
+}
+
+void StepLockEditView::OnRotate(int delta) {
+  cursor_ += delta;
+  if (cursor_ < 0)   cursor_ = 0;
+  if (cursor_ > 15)  cursor_ = 15;
+}
+
+void StepLockEditView::OnPress() {
+  // Toggle the lock at the cursor and commit live, so the parent menu's
+  // commit callback syncs the new mask into the engine immediately.
+  draft_mask_ ^= static_cast<uint16_t>(1u << cursor_);
+  item_->set_mask(draft_mask_);
+  if (parent_) parent_->NotifyCommit();
+}
+
+void StepLockEditView::Draw(FakeOled& oled) const {
+  oled.Clear();
+  oled.Text(2, 4, item_->name());
+  oled.Rect(0, 0, 128, 15);
+
+  // 8x2 grid of step cells. Locked = filled; cursor = halo outline.
+  constexpr int kCellW = 16, kCellH = 23, kGridTop = 18;
+  for (int i = 0; i < 16; ++i) {
+    const int col = i % 8;
+    const int row = i / 8;
+    const int x   = col * kCellW;
+    const int y   = kGridTop + row * kCellH;
+    const bool locked = (draft_mask_ & (1u << i)) != 0;
+    const bool cur    = (i == cursor_);
+
+    if (locked) oled.FillRect(x, y, kCellW, kCellH, true);
+    else        oled.Rect(x, y, kCellW, kCellH);
+    if (cur)    oled.Rect(x - 2, y - 2, kCellW + 4, kCellH + 4);
+
+    // Step number 1..16, centred, inked opposite the cell fill.
+    char num[3];
+    std::snprintf(num, sizeof(num), "%d", i + 1);
+    const int nw = static_cast<int>(std::strlen(num)) * 6;
+    oled.Text(x + (kCellW - nw) / 2, y + (kCellH - 8) / 2, num, !locked);
+  }
+}
+
 }  // namespace seq

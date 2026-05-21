@@ -186,6 +186,8 @@ seq::NumericalItem*       g_glide_item        = nullptr;  // #36 glide
 seq::NumericalItem*       g_euclid_item       = nullptr;  // #37 euclid pulses
 seq::NumericalItem*       g_euclid_rot_item   = nullptr;  // #37 euclid rotate
 seq::NumericalItem*       g_swing_item        = nullptr;  // #39 swing
+seq::StepLockItem*        g_cv_lock_item      = nullptr;  // #40 per-step CV lock
+seq::StepLockItem*        g_trig_lock_item    = nullptr;  // #40 per-step trig lock
 // Replaced ClkDiv + ClkMult with a single Step rate, rendered as a
 // 3x3 grid on the OLED.
 seq::GridSelectItem*      g_step_rate_item    = nullptr;
@@ -1002,6 +1004,10 @@ static void SaveStateLocked() {
   std::fprintf(f, "euclid_pulses=%d\n",   g_euclid_item     ? g_euclid_item->value() : 0);
   std::fprintf(f, "euclid_rotate=%d\n",   g_euclid_rot_item ? g_euclid_rot_item->value() : 0);
   std::fprintf(f, "swing_pct=%d\n",       g_swing_item      ? g_swing_item->value() : 50);
+  std::fprintf(f, "cv_lock_mask=%u\n",    g_cv_lock_item    ?
+               static_cast<unsigned>(g_cv_lock_item->mask()) : 0u);
+  std::fprintf(f, "trig_lock_mask=%u\n",  g_trig_lock_item  ?
+               static_cast<unsigned>(g_trig_lock_item->mask()) : 0u);
   std::fprintf(f, "dac_bits=%d\n",        g_dac_bits.load());
   // Sim
   std::fprintf(f, "clock_running=%d\n",        g_clock_running.load() ? 1 : 0);
@@ -1075,6 +1081,8 @@ static void LoadStateLocked() {
     else if (!std::strcmp(key, "euclid_pulses"))   { if (g_euclid_item)     g_euclid_item->set_value(i()); }
     else if (!std::strcmp(key, "euclid_rotate"))   { if (g_euclid_rot_item) g_euclid_rot_item->set_value(i()); }
     else if (!std::strcmp(key, "swing_pct"))       { if (g_swing_item)      g_swing_item->set_value(i()); }
+    else if (!std::strcmp(key, "cv_lock_mask"))    { if (g_cv_lock_item)    g_cv_lock_item->set_mask(static_cast<uint16_t>(i())); }
+    else if (!std::strcmp(key, "trig_lock_mask"))  { if (g_trig_lock_item)  g_trig_lock_item->set_mask(static_cast<uint16_t>(i())); }
     else if (!std::strcmp(key, "dac_bits"))        { g_dac_bits.store(i() == 16 ? 16 : 12); }
     else if (!std::strcmp(key, "clock_running"))   { g_clock_running.store(i() != 0); }
     else if (!std::strcmp(key, "bpm"))             { g_bpm.store(i()); }
@@ -1292,6 +1300,8 @@ static void OnMenuCommit(void* /*user*/) {
   g_vparams.glide_pct          = g_glide_item->value();
   g_vparams.euclid_pulses      = g_euclid_item->value();
   g_vparams.euclid_rotate      = g_euclid_rot_item->value();
+  g_vparams.cv_lock_mask       = g_cv_lock_item->mask();
+  g_vparams.trig_lock_mask     = g_trig_lock_item->mask();
 
   g_sparams.enabled            = g_run_item->value();
   g_sparams.digital_in_mode    = static_cast<seq::DigitalInMode>(
@@ -1387,6 +1397,8 @@ static void BuildMenu() {
   g_euclid_rot_item   = new seq::NumericalItem("EuclRot", 0, 0,
                                                seq::kMaxSteps - 1, 1);
   g_swing_item        = new seq::NumericalItem("Swing%", 50, 0, 100, 1);
+  g_cv_lock_item      = new seq::StepLockItem("CV Lock");
+  g_trig_lock_item    = new seq::StepLockItem("Trig Lock");
   g_font_item         = new seq::GridSelectItem(
       "OLED Font", kFontNames, kFontCount,
       static_cast<int>(seq::FakeOled::Font()),
@@ -1404,11 +1416,11 @@ static void BuildMenu() {
   };
   g_pitch_items = {
     &g_back_item, g_scale_item, g_octaves_item, g_start_note_item,
-    g_glide_item, g_cv_prob_item,
+    g_glide_item, g_cv_prob_item, g_cv_lock_item,
   };
   g_rhythm_items = {
     &g_back_item, g_euclid_item, g_euclid_rot_item, g_swing_item,
-    g_trig_prob_item, g_trig_length_item,
+    g_trig_prob_item, g_trig_length_item, g_trig_lock_item,
   };
   g_actions_items = {
     &g_back_item, g_clear_cv_item, g_clear_trig_item,
@@ -2501,6 +2513,7 @@ int main() {
   delete g_dig_in_item;      delete g_step_dir_item;
   delete g_font_item;        delete g_glide_item;
   delete g_euclid_item;      delete g_euclid_rot_item;
-  delete g_swing_item;
+  delete g_swing_item;       delete g_cv_lock_item;
+  delete g_trig_lock_item;
   return 0;
 }

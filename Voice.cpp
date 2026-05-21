@@ -89,6 +89,7 @@ void Voice::RebuildTestSequenceIfNeeded(const uint16_t* scale, int len) {
 
 void Voice::RandomlyChangeCurrentStepCv(const uint16_t* scale, int len) {
   if (!scale || len <= 0) return;
+  if (params_.cv_lock_mask & (1u << next_step_)) return;   // step CV frozen
   if (!ProbabilityRoll(params_.cv_change_pct)) return;
   std::uniform_int_distribution<int> dist(0, len - 1);
   cv_sequence_[next_step_] = scale[dist(rng_)];
@@ -129,6 +130,7 @@ void Voice::RebuildEuclideanIfNeeded() {
 }
 
 void Voice::RandomlyChangeCurrentStepTrigger() {
+  if (params_.trig_lock_mask & (1u << next_step_)) return;   // step trig frozen
   if (!ProbabilityRoll(params_.trig_change_pct)) return;
   std::uniform_int_distribution<int> coin(0, 1);
   trigger_sequence_[next_step_] = static_cast<uint8_t>(coin(rng_));
