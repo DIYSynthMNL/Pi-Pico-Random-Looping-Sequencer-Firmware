@@ -185,6 +185,7 @@ seq::NumericalItem*       g_start_note_item   = nullptr;
 seq::NumericalItem*       g_glide_item        = nullptr;  // #36 glide
 seq::NumericalItem*       g_euclid_item       = nullptr;  // #37 euclid pulses
 seq::NumericalItem*       g_euclid_rot_item   = nullptr;  // #37 euclid rotate
+seq::NumericalItem*       g_swing_item        = nullptr;  // #39 swing
 // Replaced ClkDiv + ClkMult with a single Step rate, rendered as a
 // 3x3 grid on the OLED.
 seq::GridSelectItem*      g_step_rate_item    = nullptr;
@@ -1000,6 +1001,7 @@ static void SaveStateLocked() {
   std::fprintf(f, "glide_pct=%d\n",       g_glide_item      ? g_glide_item->value() : 0);
   std::fprintf(f, "euclid_pulses=%d\n",   g_euclid_item     ? g_euclid_item->value() : 0);
   std::fprintf(f, "euclid_rotate=%d\n",   g_euclid_rot_item ? g_euclid_rot_item->value() : 0);
+  std::fprintf(f, "swing_pct=%d\n",       g_swing_item      ? g_swing_item->value() : 50);
   std::fprintf(f, "dac_bits=%d\n",        g_dac_bits.load());
   // Sim
   std::fprintf(f, "clock_running=%d\n",        g_clock_running.load() ? 1 : 0);
@@ -1072,6 +1074,7 @@ static void LoadStateLocked() {
     else if (!std::strcmp(key, "glide_pct"))       { if (g_glide_item)      g_glide_item->set_value(i()); }
     else if (!std::strcmp(key, "euclid_pulses"))   { if (g_euclid_item)     g_euclid_item->set_value(i()); }
     else if (!std::strcmp(key, "euclid_rotate"))   { if (g_euclid_rot_item) g_euclid_rot_item->set_value(i()); }
+    else if (!std::strcmp(key, "swing_pct"))       { if (g_swing_item)      g_swing_item->set_value(i()); }
     else if (!std::strcmp(key, "dac_bits"))        { g_dac_bits.store(i() == 16 ? 16 : 12); }
     else if (!std::strcmp(key, "clock_running"))   { g_clock_running.store(i() != 0); }
     else if (!std::strcmp(key, "bpm"))             { g_bpm.store(i()); }
@@ -1293,6 +1296,7 @@ static void OnMenuCommit(void* /*user*/) {
   g_sparams.enabled            = g_run_item->value();
   g_sparams.digital_in_mode    = static_cast<seq::DigitalInMode>(
       g_dig_in_item->selected_index());
+  g_sparams.swing_pct          = g_swing_item->value();
 
   // Settings: apply the chosen OLED font globally.
   if (g_font_item) {
@@ -1382,6 +1386,7 @@ static void BuildMenu() {
                                                seq::kMaxSteps, 1);
   g_euclid_rot_item   = new seq::NumericalItem("EuclRot", 0, 0,
                                                seq::kMaxSteps - 1, 1);
+  g_swing_item        = new seq::NumericalItem("Swing%", 50, 0, 100, 1);
   g_font_item         = new seq::GridSelectItem(
       "OLED Font", kFontNames, kFontCount,
       static_cast<int>(seq::FakeOled::Font()),
@@ -1402,8 +1407,8 @@ static void BuildMenu() {
     g_glide_item, g_cv_prob_item,
   };
   g_rhythm_items = {
-    &g_back_item, g_euclid_item, g_euclid_rot_item, g_trig_prob_item,
-    g_trig_length_item,
+    &g_back_item, g_euclid_item, g_euclid_rot_item, g_swing_item,
+    g_trig_prob_item, g_trig_length_item,
   };
   g_actions_items = {
     &g_back_item, g_clear_cv_item, g_clear_trig_item,
@@ -1973,7 +1978,7 @@ static void RenderParamsWindow() {
   bool changed = false;
   int  cv_prob, trig_prob, trig_len, steps, octs, start_note, step_rate_idx;
   bool play_on;
-  int  cv_source_idx, dig_in_idx, scale_idx, glide, euclid, euclid_rot;
+  int  cv_source_idx, dig_in_idx, scale_idx, glide, euclid, euclid_rot, swing;
   {
     std::lock_guard<std::mutex> lk(g_mutex);
     play_on       = g_run_item->value();
@@ -1990,6 +1995,7 @@ static void RenderParamsWindow() {
     glide         = g_glide_item->value();
     euclid        = g_euclid_item->value();
     euclid_rot    = g_euclid_rot_item->value();
+    swing         = g_swing_item->value();
   }
 
   // ---- Big PLAY/STOP banner at the top ----
@@ -2057,6 +2063,7 @@ static void RenderParamsWindow() {
   ImGui::SeparatorText("Rhythm");
   changed |= ImGui::SliderInt("Euclid pulses", &euclid,     0, seq::kMaxSteps);
   changed |= ImGui::SliderInt("Euclid rotate", &euclid_rot, 0, seq::kMaxSteps - 1);
+  changed |= ImGui::SliderInt("Swing %",       &swing,      0, 100);
   changed |= ImGui::SliderInt("Trig change %", &trig_prob,  0, 100);
   changed |= ImGui::SliderInt("Trig length %", &trig_len,   0, 100);
 
@@ -2103,6 +2110,7 @@ static void RenderParamsWindow() {
     g_step_rate_item ->set_selected_index(step_rate_idx);
     g_cv_source_item ->set_selected_index(cv_source_idx);
     g_dig_in_item    ->set_selected_index(dig_in_idx);
+    g_swing_item     ->set_value(swing);
     OnMenuCommit(nullptr);
   }
 
@@ -2493,5 +2501,6 @@ int main() {
   delete g_dig_in_item;      delete g_step_dir_item;
   delete g_font_item;        delete g_glide_item;
   delete g_euclid_item;      delete g_euclid_rot_item;
+  delete g_swing_item;
   return 0;
 }

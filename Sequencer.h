@@ -31,6 +31,13 @@ struct SequencerParams {
   bool          enabled         = true;
   DigitalInMode digital_in_mode = DigitalInMode::Reset;
 
+  // Swing / shuffle, 0..100, 50 = straight. >50 delays the off-beats
+  // (laid-back shuffle); <50 delays the on-beats instead so the
+  // off-beats land relatively early (rushed feel — a step can't be
+  // fired before its clock edge, so the other half is delayed). Delay
+  // magnitude = |swing-50|% of the step period; ±50 → half a step.
+  int           swing_pct       = 50;
+
   // Shared quantizer scale (host owns the buffer).
   const uint16_t* scale         = nullptr;
   int             scale_length  = 0;
@@ -88,6 +95,19 @@ class Sequencer {
   int       sub_edges_remaining_[kVoiceCount] = {0};
   uint32_t  sub_edge_interval_ms_[kVoiceCount] = {0};
   uint32_t  next_sub_edge_ms_[kVoiceCount]     = {0};
+
+  // Swing scheduler. step_fire_count_ counts voice advances; odd ones
+  // are the off-beats. When swing > 0 an off-beat advance is deferred:
+  // swing_pending_ holds it until Tick() sees now_ms >= swing_due_ms_.
+  uint32_t  step_fire_count_[kVoiceCount] = {0};
+  bool      swing_pending_[kVoiceCount]   = {false};
+  uint32_t  swing_due_ms_[kVoiceCount]    = {0};
+  uint32_t  swing_period_[kVoiceCount]    = {0};
+
+  // All voice advances (external edge + sub-edge) route through here so
+  // swing is applied uniformly: fires immediately on-beat, defers the
+  // off-beat by the swing delay.
+  void RequestAdvance(int i, uint32_t now_ms, uint32_t voice_period);
 };
 
 }  // namespace seq

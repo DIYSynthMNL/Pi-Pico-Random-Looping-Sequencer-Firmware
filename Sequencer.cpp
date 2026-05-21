@@ -11,6 +11,10 @@ void Sequencer::Init() {
     sub_edges_remaining_[i]  = 0;
     sub_edge_interval_ms_[i] = 0;
     next_sub_edge_ms_[i]     = 0;
+    step_fire_count_[i]      = 0;
+    swing_pending_[i]        = false;
+    swing_due_ms_[i]         = 0;
+    swing_period_[i]         = 0;
   }
   step_changed_on_clock_pulse_ = false;
   have_clock_period_           = false;
@@ -24,22 +28,69 @@ void Sequencer::Reset() {
     voices_[i].Reset();
     divider_count_[i]       = 0;
     sub_edges_remaining_[i] = 0;   // cancel any in-flight sub-edges
+    step_fire_count_[i]     = 0;   // step 0 is on-beat again
+    swing_pending_[i]       = false;
+  }
+}
+
+// Route every voice advance through here so swing is applied uniformly.
+// Even fire counts are on-beats, odd counts are off-beats. swing_pct is
+// 0..100 with 50 = straight: >50 delays the off-beat, <50 delays the
+// on-beat (which makes the off-beat land relatively early). Delay =
+// |swing-50|% of the step period.
+void Sequencer::RequestAdvance(int i, uint32_t now_ms, uint32_t voice_period) {
+  // If a previous off-beat is still pending, flush it first so a step
+  // is never silently dropped (shouldn't happen — delay < period — but
+  // cheap insurance).
+  if (swing_pending_[i]) {
+    voices_[i].Advance(swing_due_ms_[i], swing_period_[i],
+                       params_.scale, params_.scale_length);
+    swing_pending_[i] = false;
+  }
+
+  const bool off_beat = (step_fire_count_[i] & 1u) != 0u;
+  ++step_fire_count_[i];
+
+  uint32_t delay = 0;
+  const int s = params_.swing_pct;
+  if (s > 50 && off_beat) {
+    delay = (static_cast<uint32_t>(s - 50) * voice_period) / 100u;
+  } else if (s < 50 && !off_beat) {
+    delay = (static_cast<uint32_t>(50 - s) * voice_period) / 100u;
+  }
+  if (delay == 0) {
+    voices_[i].Advance(now_ms, voice_period,
+                       params_.scale, params_.scale_length);
+  } else {
+    swing_pending_[i] = true;
+    swing_due_ms_[i]  = now_ms + delay;
+    swing_period_[i]  = voice_period;
   }
 }
 
 void Sequencer::Tick(uint32_t now_ms) {
   if (!params_.enabled) {
-    // Transport disabled — drop any pending sub-edges so they don't
-    // burst-fire when transport re-enables. Trigger-off timers still
-    // run so an in-flight gate can close cleanly.
-    for (int i = 0; i < kVoiceCount; ++i) sub_edges_remaining_[i] = 0;
+    // Transport disabled — drop any pending sub-edges + swing advances
+    // so they don't burst-fire when transport re-enables. Trigger-off
+    // timers still run so an in-flight gate can close cleanly.
+    for (int i = 0; i < kVoiceCount; ++i) {
+      sub_edges_remaining_[i] = 0;
+      swing_pending_[i]       = false;
+    }
     for (int i = 0; i < kVoiceCount; ++i) voices_[i].Tick(now_ms);
     return;
   }
 
-  // Fire scheduled sub-edges that have come due. Each accepted sub-edge
-  // increments the divider counter just like a real external edge.
   for (int i = 0; i < kVoiceCount; ++i) {
+    // Fire a deferred (swung) off-beat advance that has come due.
+    if (swing_pending_[i] && now_ms >= swing_due_ms_[i]) {
+      voices_[i].Advance(swing_due_ms_[i], swing_period_[i],
+                         params_.scale, params_.scale_length);
+      swing_pending_[i] = false;
+    }
+
+    // Fire scheduled sub-edges that have come due. Each accepted sub-edge
+    // increments the divider counter just like a real external edge.
     while (sub_edges_remaining_[i] > 0 && now_ms >= next_sub_edge_ms_[i]) {
       int div  = voices_[i].clock_divider();
       int mult = voices_[i].clock_multiplier();
@@ -49,8 +100,7 @@ void Sequencer::Tick(uint32_t now_ms) {
           (clock_period_ms_ * static_cast<uint32_t>(div))
           / static_cast<uint32_t>(mult);
       if (divider_count_[i] % static_cast<uint32_t>(div) == 0) {
-        voices_[i].Advance(next_sub_edge_ms_[i], voice_period,
-                           params_.scale, params_.scale_length);
+        RequestAdvance(i, next_sub_edge_ms_[i], voice_period);
       }
       ++divider_count_[i];
       --sub_edges_remaining_[i];
@@ -102,8 +152,7 @@ void Sequencer::OnClockEdge(bool rising, uint32_t now_ms) {
           / static_cast<uint32_t>(mult);
 
       if (divider_count_[i] % static_cast<uint32_t>(div) == 0) {
-        voices_[i].Advance(now_ms, voice_period,
-                           params_.scale, params_.scale_length);
+        RequestAdvance(i, now_ms, voice_period);
       }
       ++divider_count_[i];
 
