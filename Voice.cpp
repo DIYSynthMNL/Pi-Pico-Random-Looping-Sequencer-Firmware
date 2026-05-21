@@ -26,6 +26,9 @@ void Voice::Init(const uint16_t* scale, int scale_length) {
   glide_ms_total_      = 0;
   last_test_scale_ptr_ = nullptr;
   last_test_scale_len_ = 0;
+  last_euclid_pulses_  = -1;
+  last_euclid_rotate_  = -1;
+  last_euclid_steps_   = -1;
   // test_cv_sequence_ filled lazily on first scale-aware Advance.
 }
 
@@ -42,6 +45,9 @@ void Voice::ClearCv(const uint16_t* scale, int scale_length) {
 
 void Voice::ClearTriggers() {
   for (int i = 0; i < kMaxSteps; ++i) trigger_sequence_[i] = 1;
+  // If Euclidean mode is on, force it to reassert on the next Advance
+  // (otherwise the all-on sequence we just wrote would stick).
+  last_euclid_pulses_ = -1;
 }
 
 void Voice::SetSequences(const uint16_t* cv, const uint8_t* trig) {
@@ -88,6 +94,40 @@ void Voice::RandomlyChangeCurrentStepCv(const uint16_t* scale, int len) {
   cv_sequence_[next_step_] = scale[dist(rng_)];
 }
 
+void Voice::RebuildEuclideanIfNeeded() {
+  int steps = params_.number_of_steps;
+  if (steps < kMinSteps) steps = kMinSteps;
+  if (steps > kMaxSteps) steps = kMaxSteps;
+
+  int pulses = params_.euclid_pulses;
+  if (pulses <= 0) return;                 // Euclidean off
+  if (pulses > steps) pulses = steps;
+
+  int rotate = params_.euclid_rotate % steps;
+  if (rotate < 0) rotate += steps;
+
+  // Only regenerate when one of the inputs actually changed.
+  if (pulses == last_euclid_pulses_ && rotate == last_euclid_rotate_ &&
+      steps  == last_euclid_steps_) {
+    return;
+  }
+  last_euclid_pulses_ = pulses;
+  last_euclid_rotate_ = rotate;
+  last_euclid_steps_  = steps;
+
+  // Bresenham-Euclidean spread: step s carries a pulse when the running
+  // count floor(s*pulses/steps) ticks over between s and s+1. Rotated
+  // right by `rotate` so the user can shift where the pattern starts.
+  for (int i = 0; i < kMaxSteps; ++i) {
+    if (i >= steps) { trigger_sequence_[i] = 0; continue; }
+    int s = i - rotate;
+    if (s < 0) s += steps;
+    const int prev = (s       * pulses) / steps;
+    const int curr = ((s + 1) * pulses) / steps;
+    trigger_sequence_[i] = (curr != prev) ? 1 : 0;
+  }
+}
+
 void Voice::RandomlyChangeCurrentStepTrigger() {
   if (!ProbabilityRoll(params_.trig_change_pct)) return;
   std::uniform_int_distribution<int> coin(0, 1);
@@ -102,8 +142,11 @@ bool Voice::Advance(uint32_t now_ms, uint32_t gate_ms,
   if (next_step_ >= steps) next_step_ = 0;
 
   RebuildTestSequenceIfNeeded(scale, scale_length);
+  RebuildEuclideanIfNeeded();
   RandomlyChangeCurrentStepCv(scale, scale_length);
-  RandomlyChangeCurrentStepTrigger();
+  // Euclidean owns the rhythm when it's on — skip the random trigger
+  // mutation so the pattern stays stable instead of eroding.
+  if (params_.euclid_pulses <= 0) RandomlyChangeCurrentStepTrigger();
 
   switch (params_.cv_source) {
     case CvSource::Test:

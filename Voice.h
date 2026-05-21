@@ -77,6 +77,13 @@ struct VoiceParams {
   // 1..100 = the fraction of the step period the output CV takes to
   // slew linearly from the previous note to the new one.
   int  glide_pct          = 0;
+
+  // Euclidean rhythm. euclid_pulses == 0 → off (triggers come from the
+  // stored/edited sequence). > 0 → trigger_sequence_ is regenerated as
+  // an even (Bresenham-Euclidean) spread of that many pulses across
+  // number_of_steps, rotated right by euclid_rotate steps.
+  int  euclid_pulses      = 0;
+  int  euclid_rotate      = 0;
 };
 
 class Voice {
@@ -172,6 +179,12 @@ class Voice {
   const uint16_t* last_test_scale_ptr_ = nullptr;
   int             last_test_scale_len_ = 0;
 
+  // Cache for RebuildEuclideanIfNeeded — the euclid params the trigger
+  // pattern was last generated for. -1 forces a rebuild.
+  int last_euclid_pulses_ = -1;
+  int last_euclid_rotate_ = -1;
+  int last_euclid_steps_  = -1;
+
   int   next_step_                = 0;
   int   last_played_step_         = 0;
 
@@ -202,6 +215,7 @@ class Voice {
 
   bool     ProbabilityRoll(int pct);
   void     RebuildTestSequenceIfNeeded(const uint16_t* scale, int len);
+  void     RebuildEuclideanIfNeeded();
   void     RandomlyChangeCurrentStepCv(const uint16_t* scale, int len);
   void     RandomlyChangeCurrentStepTrigger();
   uint16_t ScaleRoot(const uint16_t* scale, int len) const;

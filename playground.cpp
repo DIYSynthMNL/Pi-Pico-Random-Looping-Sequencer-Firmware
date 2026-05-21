@@ -161,7 +161,7 @@ constexpr StepRateMapping kStepRateMap[kStepRateCount] = {
 //         ├─ Run                       (toggle, inline)
 //         ├─ CLOCK >  → g_clock_menu   (depth 3)
 //         ├─ PITCH >  → g_pitch_menu   (depth 3)
-//         ├─ PROBS >  → g_probs_menu   (depth 3)
+//         ├─ RHYTHM > → g_rhythm_menu  (depth 3)
 //         └─ ACTIONS> → g_actions_menu (depth 3)
 //
 // Long-press pops at every level (PlaybackView at depth 1 cycles its
@@ -171,7 +171,7 @@ std::vector<const char*>  g_scale_names;
 seq::ViewStack            g_views;
 seq::MenuListView         g_clock_menu;
 seq::MenuListView         g_pitch_menu;
-seq::MenuListView         g_probs_menu;
+seq::MenuListView         g_rhythm_menu;
 seq::MenuListView         g_actions_menu;
 seq::MenuListView         g_settings_menu;
 
@@ -183,6 +183,8 @@ seq::NumericalItem*       g_steps_item        = nullptr;
 seq::NumericalItem*       g_octaves_item      = nullptr;
 seq::NumericalItem*       g_start_note_item   = nullptr;
 seq::NumericalItem*       g_glide_item        = nullptr;  // #36 glide
+seq::NumericalItem*       g_euclid_item       = nullptr;  // #37 euclid pulses
+seq::NumericalItem*       g_euclid_rot_item   = nullptr;  // #37 euclid rotate
 // Replaced ClkDiv + ClkMult with a single Step rate, rendered as a
 // 3x3 grid on the OLED.
 seq::GridSelectItem*      g_step_rate_item    = nullptr;
@@ -200,7 +202,7 @@ seq::BackItem             g_back_item;
 // Item arrays per menu (must outlive the MenuListViews).
 std::vector<seq::MenuItem*> g_clock_items;
 std::vector<seq::MenuItem*> g_pitch_items;
-std::vector<seq::MenuItem*> g_probs_items;
+std::vector<seq::MenuItem*> g_rhythm_items;
 std::vector<seq::MenuItem*> g_actions_items;
 std::vector<seq::MenuItem*> g_settings_items;
 
@@ -391,7 +393,8 @@ class PlaybackView : public seq::View {
     Scope     = 2,
     Card      = 3,
     Overview  = 4,
-    Count     = 5
+    Ring      = 5,
+    Count     = 6
   };
 
   void Draw(seq::FakeOled& oled) const override {
@@ -405,6 +408,7 @@ class PlaybackView : public seq::View {
       case Layout::Scope:     DrawScope(oled);     break;
       case Layout::Card:      DrawCard(oled);      break;
       case Layout::Overview:  DrawOverview(oled);  break;
+      case Layout::Ring:      DrawRing(oled);      break;
       case Layout::Grid:
       default:                DrawGrid(oled);      break;
     }
@@ -902,6 +906,55 @@ class PlaybackView : public seq::View {
     oled.Text(0, 56, rng);
   }
 
+  // ---- Layout 5: ring — Euclidean necklace ----
+  // Steps placed evenly around a circle (step 0 at the top, going
+  // clockwise). Triggered steps are filled dots joined into a polygon;
+  // untriggered steps are single pixels. The current step gets a square
+  // halo that orbits the ring. With Euclidean mode on this draws the
+  // classic Toussaint necklace; it works for any trigger pattern.
+  void DrawRing(seq::FakeOled& oled) const {
+    const int steps = g_steps_item ? g_steps_item->value() : 16;
+    const int step  = g_disp_step.load();
+    if (steps <= 0) return;
+    constexpr int cx = 64, cy = 37, R = 23;
+
+    int px[seq::kMaxSteps], py[seq::kMaxSteps];
+    for (int i = 0; i < steps; ++i) {
+      const float a = -1.5707963f + (6.2831853f * i) / steps;  // 0 at top
+      px[i] = cx + static_cast<int>(R * std::cos(a) + 0.5f);
+      py[i] = cy + static_cast<int>(R * std::sin(a) + 0.5f);
+    }
+
+    // Polygon — connect consecutive triggered steps (wrapping).
+    int first = -1, prev = -1;
+    for (int i = 0; i < steps; ++i) {
+      if (!g_disp_trig_grid[i]) continue;
+      if (prev >= 0) oled.Line(px[prev], py[prev], px[i], py[i]);
+      if (first < 0) first = i;
+      prev = i;
+    }
+    if (first >= 0 && prev != first) {
+      oled.Line(px[prev], py[prev], px[first], py[first]);
+    }
+
+    // Step markers + orbiting playhead halo.
+    for (int i = 0; i < steps; ++i) {
+      if (g_disp_trig_grid[i]) oled.FillRect(px[i] - 1, py[i] - 1, 3, 3, true);
+      else                     oled.Px(px[i], py[i], true);
+      if (i == step) oled.Rect(px[i] - 3, py[i] - 3, 7, 7);
+    }
+
+    // Centre — pulse count over step count, on a cleared patch so the
+    // polygon lines don't muddy it.
+    int k = 0;
+    for (int i = 0; i < steps; ++i) if (g_disp_trig_grid[i]) ++k;
+    char c[8];
+    std::snprintf(c, sizeof(c), "%d/%d", k, steps);
+    const int w = static_cast<int>(std::strlen(c)) * 6;
+    oled.FillRect(cx - w / 2 - 1, cy - 4, w + 2, 9, false);
+    oled.Text(cx - w / 2, cy - 3, c);
+  }
+
   // ---- Idle overlay — soft "paused" hint when not running ----
   // No-op now. Previous revisions painted a breathing pause glyph at
   // x=100 in the header, which clobbered the "/" of the step counter
@@ -945,6 +998,8 @@ static void SaveStateLocked() {
   std::fprintf(f, "step_dir_idx=%d\n",    g_step_dir_item   ? g_step_dir_item->selected_index() : 0);
   std::fprintf(f, "font_idx=%d\n",        g_font_item       ? g_font_item->selected_index() : 1);
   std::fprintf(f, "glide_pct=%d\n",       g_glide_item      ? g_glide_item->value() : 0);
+  std::fprintf(f, "euclid_pulses=%d\n",   g_euclid_item     ? g_euclid_item->value() : 0);
+  std::fprintf(f, "euclid_rotate=%d\n",   g_euclid_rot_item ? g_euclid_rot_item->value() : 0);
   std::fprintf(f, "dac_bits=%d\n",        g_dac_bits.load());
   // Sim
   std::fprintf(f, "clock_running=%d\n",        g_clock_running.load() ? 1 : 0);
@@ -1015,6 +1070,8 @@ static void LoadStateLocked() {
     else if (!std::strcmp(key, "step_dir_idx"))    { if (g_step_dir_item)   g_step_dir_item->set_selected_index(i()); }
     else if (!std::strcmp(key, "font_idx"))        { if (g_font_item)       g_font_item->set_selected_index(i()); }
     else if (!std::strcmp(key, "glide_pct"))       { if (g_glide_item)      g_glide_item->set_value(i()); }
+    else if (!std::strcmp(key, "euclid_pulses"))   { if (g_euclid_item)     g_euclid_item->set_value(i()); }
+    else if (!std::strcmp(key, "euclid_rotate"))   { if (g_euclid_rot_item) g_euclid_rot_item->set_value(i()); }
     else if (!std::strcmp(key, "dac_bits"))        { g_dac_bits.store(i() == 16 ? 16 : 12); }
     else if (!std::strcmp(key, "clock_running"))   { g_clock_running.store(i() != 0); }
     else if (!std::strcmp(key, "bpm"))             { g_bpm.store(i()); }
@@ -1067,7 +1124,7 @@ static void LoadStateLocked() {
 // (depth 3). Layout:
 //
 //   y= 0..21 : big PLAY/STOP banner spanning full width
-//   y=24..63 : 2x2 grid of category tiles (Clock, Pitch, Probs, Actions)
+//   y=24..63 : 2x2 grid of category tiles (Clock, Pitch, Rhythm, Actions)
 //
 // highlighted_ ∈ [0..4] where 0 = Play banner, 1..4 = grid tiles row-
 // major. Encoder rotation cycles; click activates.
@@ -1101,7 +1158,7 @@ class MainMenuView : public seq::View {
       return;
     }
     seq::MenuListView* targets[5] = {
-      &g_clock_menu, &g_pitch_menu, &g_probs_menu, &g_actions_menu,
+      &g_clock_menu, &g_pitch_menu, &g_rhythm_menu, &g_actions_menu,
       &g_settings_menu
     };
     if (stack()) stack()->Push(targets[highlighted_ - 1]);
@@ -1158,12 +1215,12 @@ class MainMenuView : public seq::View {
   }
 
   void DrawTiles(seq::FakeOled& oled) const {
-    static const char* kNames[4] = { "CLOCK", "PITCH", "PROBS", "ACTIONS" };
+    static const char* kNames[4] = { "CLOCK", "PITCH", "RHYTHM", "ACTIONS" };
     const icons::Icon6x8* tile_icons[4] = {
       &icons::kReset,   // Clock — circle (closest to clock face)
       &icons::kNote,    // Pitch — music note
-      &icons::kDice,    // Probs — dice
-      &icons::kTrig,    // Actions — pulse / exclamation flavour
+      &icons::kTrig,    // Rhythm — pulse / trigger shape
+      &icons::kDice,    // Actions — leftover; clears are one-shot
     };
     // Breathing halo phase (single shared phase so all selected tiles
     // pulse in unison — looks more intentional than per-tile timing).
@@ -1230,6 +1287,8 @@ static void OnMenuCommit(void* /*user*/) {
   g_vparams.step_direction     = static_cast<seq::StepDirection>(
       g_step_dir_item->selected_index());
   g_vparams.glide_pct          = g_glide_item->value();
+  g_vparams.euclid_pulses      = g_euclid_item->value();
+  g_vparams.euclid_rotate      = g_euclid_rot_item->value();
 
   g_sparams.enabled            = g_run_item->value();
   g_sparams.digital_in_mode    = static_cast<seq::DigitalInMode>(
@@ -1319,6 +1378,10 @@ static void BuildMenu() {
       "StepDir", kStepDirNames, kStepDirCount,
       static_cast<int>(seq::StepDirection::Forward),
       /*cols=*/2);
+  g_euclid_item       = new seq::NumericalItem("Euclid",  0, 0,
+                                               seq::kMaxSteps, 1);
+  g_euclid_rot_item   = new seq::NumericalItem("EuclRot", 0, 0,
+                                               seq::kMaxSteps - 1, 1);
   g_font_item         = new seq::GridSelectItem(
       "OLED Font", kFontNames, kFontCount,
       static_cast<int>(seq::FakeOled::Font()),
@@ -1327,38 +1390,43 @@ static void BuildMenu() {
   // ---- Category submenus ----
   // Each submenu opens with a "< Back" row so the navigation is
   // discoverable (long-press still works as the shortcut).
+  // Menus grouped by domain: Clock = playhead structure & speed,
+  // Pitch = what note plays (incl. its randomization), Rhythm = when /
+  // whether / how-long a trigger fires (incl. its randomization).
   g_clock_items = {
-    &g_back_item, g_steps_item, g_step_rate_item, g_step_dir_item, g_dig_in_item,
+    &g_back_item, g_steps_item, g_step_rate_item, g_step_dir_item,
+    g_dig_in_item,
   };
   g_pitch_items = {
     &g_back_item, g_scale_item, g_octaves_item, g_start_note_item,
-    g_glide_item, g_cv_source_item,
+    g_glide_item, g_cv_prob_item,
   };
-  g_probs_items = {
-    &g_back_item, g_cv_prob_item, g_trig_prob_item, g_trig_length_item,
+  g_rhythm_items = {
+    &g_back_item, g_euclid_item, g_euclid_rot_item, g_trig_prob_item,
+    g_trig_length_item,
   };
   g_actions_items = {
     &g_back_item, g_clear_cv_item, g_clear_trig_item,
   };
   g_settings_items = {
-    &g_back_item, g_font_item,
+    &g_back_item, g_font_item, g_cv_source_item,
   };
   // Breadcrumb titles so the user knows where they are in the hierarchy.
   g_clock_menu   .SetTitle("Main > Clock");
   g_pitch_menu   .SetTitle("Main > Pitch");
-  g_probs_menu   .SetTitle("Main > Probs");
+  g_rhythm_menu  .SetTitle("Main > Rhythm");
   g_actions_menu .SetTitle("Main > Actions");
   g_settings_menu.SetTitle("Main > Settings");
   g_clock_menu   .SetItems(g_clock_items.data(),    static_cast<int>(g_clock_items.size()));
   g_pitch_menu   .SetItems(g_pitch_items.data(),    static_cast<int>(g_pitch_items.size()));
-  g_probs_menu   .SetItems(g_probs_items.data(),    static_cast<int>(g_probs_items.size()));
+  g_rhythm_menu   .SetItems(g_rhythm_items.data(),    static_cast<int>(g_rhythm_items.size()));
   g_actions_menu .SetItems(g_actions_items.data(),  static_cast<int>(g_actions_items.size()));
   g_settings_menu.SetItems(g_settings_items.data(), static_cast<int>(g_settings_items.size()));
   // Same commit callback on every menu — any commit anywhere syncs all
   // params into the engine.
   g_clock_menu   .SetCommitCallback(&OnMenuCommit, nullptr);
   g_pitch_menu   .SetCommitCallback(&OnMenuCommit, nullptr);
-  g_probs_menu   .SetCommitCallback(&OnMenuCommit, nullptr);
+  g_rhythm_menu   .SetCommitCallback(&OnMenuCommit, nullptr);
   g_actions_menu .SetCommitCallback(&OnMenuCommit, nullptr);
   g_settings_menu.SetCommitCallback(&OnMenuCommit, nullptr);
 
@@ -1769,7 +1837,7 @@ static void DoEncoderLongPress() {
 static seq::MenuListView* TopMenuList() {
   seq::View* top = g_views.top();
   seq::MenuListView* candidates[] = {
-    &g_clock_menu, &g_pitch_menu, &g_probs_menu, &g_actions_menu,
+    &g_clock_menu, &g_pitch_menu, &g_rhythm_menu, &g_actions_menu,
     &g_settings_menu
   };
   for (auto* m : candidates) if (m == top) return m;
@@ -1905,7 +1973,7 @@ static void RenderParamsWindow() {
   bool changed = false;
   int  cv_prob, trig_prob, trig_len, steps, octs, start_note, step_rate_idx;
   bool play_on;
-  int  cv_source_idx, dig_in_idx, scale_idx, glide;
+  int  cv_source_idx, dig_in_idx, scale_idx, glide, euclid, euclid_rot;
   {
     std::lock_guard<std::mutex> lk(g_mutex);
     play_on       = g_run_item->value();
@@ -1920,6 +1988,8 @@ static void RenderParamsWindow() {
     dig_in_idx    = g_dig_in_item->selected_index();
     scale_idx     = g_scale_item->selected_index();
     glide         = g_glide_item->value();
+    euclid        = g_euclid_item->value();
+    euclid_rot    = g_euclid_rot_item->value();
   }
 
   // ---- Big PLAY/STOP banner at the top ----
@@ -1945,31 +2015,6 @@ static void RenderParamsWindow() {
                      "Direct sliders — syncs both ways with the OLED menu.");
   ImGui::Separator();
 
-  ImGui::SeparatorText("Pitch");
-  if (ImGui::BeginCombo("Scale", seq::kScales[scale_idx].name)) {
-    for (int i = 0; i < seq::kNumScales; ++i) {
-      bool sel = (i == scale_idx);
-      if (ImGui::Selectable(seq::kScales[i].name, sel)) {
-        scale_idx = i;
-        changed = true;
-      }
-    }
-    ImGui::EndCombo();
-  }
-  changed |= ImGui::SliderInt("Octaves",       &octs,       seq::kMinOctaves, seq::kMaxOctaves);
-  changed |= ImGui::SliderInt("Start note",    &start_note, 0, 36);
-  changed |= ImGui::SliderInt("Glide %",       &glide,      0, 100);
-  if (ImGui::BeginCombo("CV source", kCvSourceNames[cv_source_idx])) {
-    for (int i = 0; i < kCvSourceCount; ++i) {
-      bool sel = (i == cv_source_idx);
-      if (ImGui::Selectable(kCvSourceNames[i], sel)) {
-        cv_source_idx = i;
-        changed = true;
-      }
-    }
-    ImGui::EndCombo();
-  }
-
   ImGui::SeparatorText("Clock");
   changed |= ImGui::SliderInt("Steps", &steps, seq::kMinSteps, seq::kMaxSteps);
   if (ImGui::BeginCombo("Step rate", kStepRateNames[step_rate_idx])) {
@@ -1993,10 +2038,39 @@ static void RenderParamsWindow() {
     ImGui::EndCombo();
   }
 
-  ImGui::SeparatorText("Probability");
+  ImGui::SeparatorText("Pitch");
+  if (ImGui::BeginCombo("Scale", seq::kScales[scale_idx].name)) {
+    for (int i = 0; i < seq::kNumScales; ++i) {
+      bool sel = (i == scale_idx);
+      if (ImGui::Selectable(seq::kScales[i].name, sel)) {
+        scale_idx = i;
+        changed = true;
+      }
+    }
+    ImGui::EndCombo();
+  }
+  changed |= ImGui::SliderInt("Octaves",       &octs,       seq::kMinOctaves, seq::kMaxOctaves);
+  changed |= ImGui::SliderInt("Start note",    &start_note, 0, 36);
+  changed |= ImGui::SliderInt("Glide %",       &glide,      0, 100);
   changed |= ImGui::SliderInt("CV change %",   &cv_prob,    0, 100);
+
+  ImGui::SeparatorText("Rhythm");
+  changed |= ImGui::SliderInt("Euclid pulses", &euclid,     0, seq::kMaxSteps);
+  changed |= ImGui::SliderInt("Euclid rotate", &euclid_rot, 0, seq::kMaxSteps - 1);
   changed |= ImGui::SliderInt("Trig change %", &trig_prob,  0, 100);
   changed |= ImGui::SliderInt("Trig length %", &trig_len,   0, 100);
+
+  ImGui::SeparatorText("Settings");
+  if (ImGui::BeginCombo("CV source", kCvSourceNames[cv_source_idx])) {
+    for (int i = 0; i < kCvSourceCount; ++i) {
+      bool sel = (i == cv_source_idx);
+      if (ImGui::Selectable(kCvSourceNames[i], sel)) {
+        cv_source_idx = i;
+        changed = true;
+      }
+    }
+    ImGui::EndCombo();
+  }
 
   ImGui::SeparatorText("Actions");
   ImGui::PushStyleColor(ImGuiCol_Button,        IM_COL32(140, 50, 50, 255));
@@ -2024,6 +2098,8 @@ static void RenderParamsWindow() {
     g_octaves_item   ->set_value(octs);
     g_start_note_item->set_value(start_note);
     g_glide_item     ->set_value(glide);
+    g_euclid_item    ->set_value(euclid);
+    g_euclid_rot_item->set_value(euclid_rot);
     g_step_rate_item ->set_selected_index(step_rate_idx);
     g_cv_source_item ->set_selected_index(cv_source_idx);
     g_dig_in_item    ->set_selected_index(dig_in_idx);
@@ -2062,7 +2138,7 @@ static void RenderQuickNavWindow() {
   ImGui::SameLine();
   if (ImGui::Button("Pitch",   ImVec2(100, 0))) DoOpenSubmenu(&g_pitch_menu);
   ImGui::SameLine();
-  if (ImGui::Button("Probs",   ImVec2(100, 0))) DoOpenSubmenu(&g_probs_menu);
+  if (ImGui::Button("Rhythm",  ImVec2(100, 0))) DoOpenSubmenu(&g_rhythm_menu);
   ImGui::SameLine();
   if (ImGui::Button("Actions", ImVec2(100, 0))) DoOpenSubmenu(&g_actions_menu);
   ImGui::SameLine();
@@ -2416,5 +2492,6 @@ int main() {
   delete g_run_item;         delete g_cv_source_item;
   delete g_dig_in_item;      delete g_step_dir_item;
   delete g_font_item;        delete g_glide_item;
+  delete g_euclid_item;      delete g_euclid_rot_item;
   return 0;
 }
