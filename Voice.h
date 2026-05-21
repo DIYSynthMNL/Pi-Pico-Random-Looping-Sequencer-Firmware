@@ -122,6 +122,13 @@ class Voice {
   // ---- Read-only state ----
   int       last_played_step() const { return last_played_step_; }
   uint16_t  last_dac()         const { return last_dac_; }
+  // NOTE: glide_output()/glide_output16() and the glide_value_ slew
+  // (Init/Advance/Tick) are intentionally kept though the sim doesn't
+  // call them — the sim audition runs its own per-sample glide. This is
+  // the engine's DAC-output model: the slewed CV a future Pico-SDK
+  // hardware host (#33) writes to the DAC for portamento. Kept on
+  // purpose; not dead code to prune.
+  //
   // Glided output — slews toward last_dac() per the glide_pct param.
   // Equals last_dac() exactly when glide is off. 12-bit native (0..4095).
   uint16_t  glide_output()     const {
