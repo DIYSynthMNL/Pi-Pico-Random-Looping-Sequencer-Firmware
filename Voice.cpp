@@ -18,6 +18,12 @@ void Voice::Init(const uint16_t* scale, int scale_length) {
   trig_length_ms_      = 0;
   ticks_to_trigger_off_ = 0;
   last_dac_            = root;
+  glide_value_         = static_cast<float>(root);
+  glide_target_        = static_cast<float>(root);
+  glide_rate_          = 0.0f;
+  glide_ms_left_       = 0;
+  glide_last_ms_       = 0;
+  glide_ms_total_      = 0;
   last_test_scale_ptr_ = nullptr;
   last_test_scale_len_ = 0;
   // test_cv_sequence_ filled lazily on first scale-aware Advance.
@@ -115,6 +121,22 @@ bool Voice::Advance(uint32_t now_ms, uint32_t gate_ms,
   const uint32_t gate_basis = (gate_ms < kMinClockMsForTrig)
                               ? kDefaultClockMs
                               : gate_ms;
+
+  // Glide setup — slew the output toward the new note over glide_pct %
+  // of the step period. glide_pct == 0 snaps instantly.
+  glide_target_ = static_cast<float>(last_dac_);
+  const uint32_t glide_ms = (gate_basis * params_.glide_pct) / 100;
+  glide_ms_total_ = glide_ms;
+  if (glide_ms == 0) {
+    glide_value_   = glide_target_;
+    glide_rate_    = 0.0f;
+    glide_ms_left_ = 0;
+  } else {
+    glide_rate_    = (glide_target_ - glide_value_) /
+                     static_cast<float>(glide_ms);
+    glide_ms_left_ = glide_ms;
+  }
+
   trig_length_ms_ = (gate_basis * params_.trig_length_pct) / 100;
   if (trigger_sequence_[next_step_] == 1) {
     trigger_active_       = true;
@@ -156,6 +178,18 @@ bool Voice::Advance(uint32_t now_ms, uint32_t gate_ms,
 }
 
 bool Voice::Tick(uint32_t now_ms) {
+  // Glide slew — advance glide_value_ toward glide_target_ by the
+  // elapsed time since the last Tick. glide_last_ms_ == 0 means the
+  // first Tick after Init/Reset, so skip (no valid delta yet).
+  if (glide_last_ms_ != 0 && glide_ms_left_ > 0) {
+    uint32_t dt = now_ms - glide_last_ms_;
+    if (dt > glide_ms_left_) dt = glide_ms_left_;
+    glide_value_   += glide_rate_ * static_cast<float>(dt);
+    glide_ms_left_ -= dt;
+    if (glide_ms_left_ == 0) glide_value_ = glide_target_;
+  }
+  glide_last_ms_ = now_ms;
+
   if (trigger_active_ && now_ms >= ticks_to_trigger_off_) {
     trigger_active_ = false;
     return true;

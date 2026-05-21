@@ -72,6 +72,11 @@ struct VoiceParams {
 
   CvSource      cv_source      = CvSource::Normal;
   StepDirection step_direction = StepDirection::Forward;
+
+  // Glide / portamento. 0 = off (CV jumps instantly on each step).
+  // 1..100 = the fraction of the step period the output CV takes to
+  // slew linearly from the previous note to the new one.
+  int  glide_pct          = 0;
 };
 
 class Voice {
@@ -117,7 +122,31 @@ class Voice {
   // ---- Read-only state ----
   int       last_played_step() const { return last_played_step_; }
   uint16_t  last_dac()         const { return last_dac_; }
+  // Glided output — slews toward last_dac() per the glide_pct param.
+  // Equals last_dac() exactly when glide is off. 12-bit native (0..4095).
+  uint16_t  glide_output()     const {
+    return static_cast<uint16_t>(glide_value_ + 0.5f);
+  }
+
+  // Glide output expressed in 16-bit DAC space (0..65535), so the sim
+  // can model either a 12-bit or a 16-bit DAC. With dac_bits == 12 the
+  // value is snapped to the 12-bit grid (multiples of 16) — the coarse
+  // quantization is what makes a slow glide audibly step. dac_bits == 16
+  // keeps full float precision for a smooth glide. The engine itself
+  // stays 12-bit-native; only this output stage is resolution-aware.
+  uint16_t  glide_output16(int dac_bits) const {
+    if (dac_bits <= 12) {
+      int v = static_cast<int>(glide_value_ + 0.5f);
+      if (v < 0) v = 0; else if (v > 4095) v = 4095;
+      return static_cast<uint16_t>(v << 4);
+    }
+    float v = glide_value_ * 16.0f;
+    if (v < 0.0f) v = 0.0f; else if (v > 65535.0f) v = 65535.0f;
+    return static_cast<uint16_t>(v + 0.5f);
+  }
   bool      trig_active()      const { return trigger_active_; }
+  // Glide duration of the most recent step, in ms (0 = glide off).
+  uint32_t  glide_ms_total()   const { return glide_ms_total_; }
   int       clock_divider()    const { return params_.clock_divider; }
   int       clock_multiplier() const { return params_.clock_multiplier; }
   const uint16_t* cv_sequence()      const { return cv_sequence_; }
@@ -151,6 +180,16 @@ class Voice {
   uint32_t ticks_to_trigger_off_  = 0;
 
   uint16_t last_dac_              = 0;
+
+  // Glide state. glide_value_ is the live slewed output; it chases
+  // glide_target_ (the step's CV) at glide_rate_ DAC-units/ms for
+  // glide_ms_left_ more milliseconds. Advanced in Tick().
+  float    glide_value_           = 0.0f;
+  float    glide_target_          = 0.0f;
+  float    glide_rate_            = 0.0f;
+  uint32_t glide_ms_left_         = 0;
+  uint32_t glide_last_ms_         = 0;
+  uint32_t glide_ms_total_        = 0;   // glide duration set at last Advance
 
   std::mt19937 rng_{std::random_device{}()};
 

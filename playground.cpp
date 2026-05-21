@@ -72,8 +72,14 @@ std::atomic<bool>      g_app_quitting{false};
 
 // Display-only mirrors for ImGui rendering (read without holding the mutex).
 std::atomic<int>       g_disp_step{0};
-std::atomic<uint16_t>  g_disp_dac{0};
+std::atomic<uint16_t>  g_disp_dac{0};     // step target CV (12-bit, 0..4095)
 std::atomic<bool>      g_disp_trig{false};
+std::atomic<uint32_t>  g_glide_ms{0};     // glide duration of the current step
+
+// Simulated DAC resolution — 12 (hardware-native) or 16 (sim-only, for
+// A/B-ing glide smoothness). The audition callback quantizes its
+// per-sample glide to this grid.
+std::atomic<int>       g_dac_bits{12};
 uint16_t               g_disp_cv[seq::kMaxSteps]      = {0};
 uint8_t                g_disp_trig_grid[seq::kMaxSteps] = {0};
 
@@ -99,6 +105,18 @@ std::atomic<float> g_audition_pitch_semis{0.0f};  // global transpose, ±48 semi
 float g_audio_phase     = 0.0f;
 float g_audio_env       = 0.0f;
 bool  g_audio_prev_trig = false;
+// Per-sample glide state. g_audio_cv is the live CV in 12-bit native
+// units; it lerps from _from to _to over _total samples. -1 = not yet
+// initialised (snap to the first step target).
+float    g_audio_cv          = -1.0f;
+float    g_audio_glide_from  = 0.0f;
+float    g_audio_glide_to    = 0.0f;
+uint32_t g_audio_glide_samp  = 0;
+uint32_t g_audio_glide_total = 0;
+uint16_t g_audio_last_target = 0xFFFF;
+float    g_audio_cvq         = -1.0e9f;   // last quantized CV (freq cache key)
+float    g_audio_phase_inc   = 0.0f;
+float    g_audio_last_pitch  = 0.0f;
 enum class EnvStage : uint8_t { Idle, Attack, Sustain, Release };
 EnvStage g_audio_env_stage = EnvStage::Idle;
 
@@ -117,6 +135,7 @@ constexpr int          kStepDirCount      = 4;
 // OLED font labels — index = seq::FontId value.
 constexpr const char*  kFontNames[]       = { "Classic", "Spleen", "X11", "ProFont" };
 constexpr int          kFontCount         = 4;
+
 
 // Step rate options — how long each step is relative to the incoming
 // clock. Replaces the v0.8 "ClkDiv" / "ClkMult" pair. Internally maps
@@ -163,6 +182,7 @@ seq::NumericalItem*       g_trig_length_item  = nullptr;
 seq::NumericalItem*       g_steps_item        = nullptr;
 seq::NumericalItem*       g_octaves_item      = nullptr;
 seq::NumericalItem*       g_start_note_item   = nullptr;
+seq::NumericalItem*       g_glide_item        = nullptr;  // #36 glide
 // Replaced ClkDiv + ClkMult with a single Step rate, rendered as a
 // 3x3 grid on the OLED.
 seq::GridSelectItem*      g_step_rate_item    = nullptr;
@@ -924,6 +944,8 @@ static void SaveStateLocked() {
   std::fprintf(f, "dig_in_idx=%d\n",      g_dig_in_item     ? g_dig_in_item->selected_index() : 1);
   std::fprintf(f, "step_dir_idx=%d\n",    g_step_dir_item   ? g_step_dir_item->selected_index() : 0);
   std::fprintf(f, "font_idx=%d\n",        g_font_item       ? g_font_item->selected_index() : 1);
+  std::fprintf(f, "glide_pct=%d\n",       g_glide_item      ? g_glide_item->value() : 0);
+  std::fprintf(f, "dac_bits=%d\n",        g_dac_bits.load());
   // Sim
   std::fprintf(f, "clock_running=%d\n",        g_clock_running.load() ? 1 : 0);
   std::fprintf(f, "bpm=%d\n",                  g_bpm.load());
@@ -992,6 +1014,8 @@ static void LoadStateLocked() {
     else if (!std::strcmp(key, "dig_in_idx"))      { if (g_dig_in_item)     g_dig_in_item->set_selected_index(i()); }
     else if (!std::strcmp(key, "step_dir_idx"))    { if (g_step_dir_item)   g_step_dir_item->set_selected_index(i()); }
     else if (!std::strcmp(key, "font_idx"))        { if (g_font_item)       g_font_item->set_selected_index(i()); }
+    else if (!std::strcmp(key, "glide_pct"))       { if (g_glide_item)      g_glide_item->set_value(i()); }
+    else if (!std::strcmp(key, "dac_bits"))        { g_dac_bits.store(i() == 16 ? 16 : 12); }
     else if (!std::strcmp(key, "clock_running"))   { g_clock_running.store(i() != 0); }
     else if (!std::strcmp(key, "bpm"))             { g_bpm.store(i()); }
     else if (!std::strcmp(key, "audition_enabled")) { g_audition_enabled.store(i() != 0); }
@@ -1205,6 +1229,7 @@ static void OnMenuCommit(void* /*user*/) {
       g_cv_source_item->selected_index());
   g_vparams.step_direction     = static_cast<seq::StepDirection>(
       g_step_dir_item->selected_index());
+  g_vparams.glide_pct          = g_glide_item->value();
 
   g_sparams.enabled            = g_run_item->value();
   g_sparams.digital_in_mode    = static_cast<seq::DigitalInMode>(
@@ -1217,7 +1242,6 @@ static void OnMenuCommit(void* /*user*/) {
       seq::FakeOled::SetFont(static_cast<seq::FontId>(fi));
     }
   }
-
   g_sequencer.voice(0).SetParams(g_vparams);
   RebuildScale_locked();   // also re-applies g_sparams via Sequencer::SetParams
   SaveStateLocked();        // persist after every menu commit
@@ -1274,6 +1298,7 @@ static void BuildMenu() {
                                                seq::kMinOctaves,
                                                seq::kMaxOctaves, 1);
   g_start_note_item   = new seq::NumericalItem("Start note",0,  0, 36, 1);
+  g_glide_item        = new seq::NumericalItem("Glide%",    0,  0, 100, 5);
   g_step_rate_item    = new seq::GridSelectItem(
       "Step rate", kStepRateNames, kStepRateCount, kStepRateDefault,
       /*cols=*/3);
@@ -1306,7 +1331,8 @@ static void BuildMenu() {
     &g_back_item, g_steps_item, g_step_rate_item, g_step_dir_item, g_dig_in_item,
   };
   g_pitch_items = {
-    &g_back_item, g_scale_item, g_octaves_item, g_start_note_item, g_cv_source_item,
+    &g_back_item, g_scale_item, g_octaves_item, g_start_note_item,
+    g_glide_item, g_cv_source_item,
   };
   g_probs_items = {
     &g_back_item, g_cv_prob_item, g_trig_prob_item, g_trig_length_item,
@@ -1447,7 +1473,12 @@ static void ClockThreadMain() {
 
       const seq::Voice& v = g_sequencer.voice(0);
       g_disp_step.store(v.last_played_step());
+      // g_disp_dac = the step's target CV (stable per step → clean note
+      // names). g_glide_ms = how long the audition should take to glide
+      // there — the audio callback runs its own per-sample glide so it
+      // can quantize faithfully to the selected DAC resolution.
       g_disp_dac.store(v.last_dac());
+      g_glide_ms.store(v.glide_ms_total());
       g_disp_trig.store(v.trig_active());
       std::memcpy(g_disp_cv,        v.cv_sequence(),      sizeof(g_disp_cv));
       std::memcpy(g_disp_trig_grid, v.trigger_sequence(), sizeof(g_disp_trig_grid));
@@ -1555,6 +1586,14 @@ static void RenderSimWindow() {
   if (ImGui::SliderFloat("Attack ms",     &atk,   1.0f,  500.0f,  "%.0f")) g_audition_attack_ms.store(atk);
   float rel = g_audition_release_ms.load();
   if (ImGui::SliderFloat("Release ms",    &rel,  10.0f, 3000.0f,  "%.0f")) g_audition_release_ms.store(rel);
+
+  ImGui::SeparatorText("DAC resolution (sim only)");
+  ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f),
+                     "Hardware is 12-bit; 16-bit is an A/B for glide smoothness.");
+  const int bits = g_dac_bits.load();
+  if (ImGui::RadioButton("12-bit", bits == 12)) g_dac_bits.store(12);
+  ImGui::SameLine();
+  if (ImGui::RadioButton("16-bit", bits == 16)) g_dac_bits.store(16);
 
   ImGui::End();
 }
@@ -1866,7 +1905,7 @@ static void RenderParamsWindow() {
   bool changed = false;
   int  cv_prob, trig_prob, trig_len, steps, octs, start_note, step_rate_idx;
   bool play_on;
-  int  cv_source_idx, dig_in_idx, scale_idx;
+  int  cv_source_idx, dig_in_idx, scale_idx, glide;
   {
     std::lock_guard<std::mutex> lk(g_mutex);
     play_on       = g_run_item->value();
@@ -1880,6 +1919,7 @@ static void RenderParamsWindow() {
     cv_source_idx = g_cv_source_item->selected_index();
     dig_in_idx    = g_dig_in_item->selected_index();
     scale_idx     = g_scale_item->selected_index();
+    glide         = g_glide_item->value();
   }
 
   // ---- Big PLAY/STOP banner at the top ----
@@ -1918,6 +1958,7 @@ static void RenderParamsWindow() {
   }
   changed |= ImGui::SliderInt("Octaves",       &octs,       seq::kMinOctaves, seq::kMaxOctaves);
   changed |= ImGui::SliderInt("Start note",    &start_note, 0, 36);
+  changed |= ImGui::SliderInt("Glide %",       &glide,      0, 100);
   if (ImGui::BeginCombo("CV source", kCvSourceNames[cv_source_idx])) {
     for (int i = 0; i < kCvSourceCount; ++i) {
       bool sel = (i == cv_source_idx);
@@ -1982,6 +2023,7 @@ static void RenderParamsWindow() {
     g_steps_item     ->set_value(steps);
     g_octaves_item   ->set_value(octs);
     g_start_note_item->set_value(start_note);
+    g_glide_item     ->set_value(glide);
     g_step_rate_item ->set_selected_index(step_rate_idx);
     g_cv_source_item ->set_selected_index(cv_source_idx);
     g_dig_in_item    ->set_selected_index(dig_in_idx);
@@ -2133,7 +2175,9 @@ static int AuditionCb(const void* /*input*/, void* output,
     return paContinue;
   }
 
-  const uint16_t dac          = g_disp_dac.load(std::memory_order_relaxed);
+  const uint16_t target       = g_disp_dac.load(std::memory_order_relaxed);
+  const uint32_t glide_ms     = g_glide_ms.load(std::memory_order_relaxed);
+  const int      dac_bits     = g_dac_bits.load(std::memory_order_relaxed);
   const bool     trig         = g_disp_trig.load(std::memory_order_relaxed);
   const float    volume       = g_audition_volume.load(std::memory_order_relaxed);
   const float    attack_ms    = g_audition_attack_ms.load(std::memory_order_relaxed);
@@ -2145,17 +2189,52 @@ static int AuditionCb(const void* /*input*/, void* output,
   else if (!trig && g_audio_prev_trig)   g_audio_env_stage = EnvStage::Release;
   g_audio_prev_trig = trig;
 
-  // DAC → MIDI → Hz. Matches main.py's note*68 convention: 68 DAC units
-  // per semitone. Base offset of 24 puts the lowest reachable note at
-  // C1 (~32.7 Hz), giving headroom for the full 5-octave scale span.
-  const float midi      = 24.0f + static_cast<float>(dac) / 68.0f + pitch_offset;
-  const float freq_hz   = 440.0f * std::pow(2.0f, (midi - 69.0f) / 12.0f);
-  const float phase_inc = kTwoPi * freq_hz / static_cast<float>(kAudioSampleRate);
+  // Per-sample glide. The audio runs its own linear glide (rather than
+  // reading an engine-computed value once per buffer) so it can quantize
+  // every sample to the selected DAC grid — that's what makes a 12-bit
+  // glide audibly stepped and a 16-bit one smooth.
+  if (g_audio_cv < 0.0f) g_audio_cv = static_cast<float>(target);
+  if (target != g_audio_last_target) {
+    g_audio_last_target = target;
+    g_audio_glide_from  = g_audio_cv;
+    g_audio_glide_to    = static_cast<float>(target);
+    g_audio_glide_total = glide_ms * kAudioSampleRate / 1000u;
+    g_audio_glide_samp  = 0;
+  }
+  // Pitch-transpose changes invalidate the frequency cache.
+  if (pitch_offset != g_audio_last_pitch) {
+    g_audio_last_pitch = pitch_offset;
+    g_audio_cvq        = -1.0e9f;
+  }
 
   const float atk_per_s = 1.0f / (attack_ms  * 0.001f * kAudioSampleRate);
   const float rel_per_s = 1.0f / (release_ms * 0.001f * kAudioSampleRate);
 
   for (unsigned long i = 0; i < frames; ++i) {
+    // Advance the linear glide.
+    if (g_audio_glide_samp < g_audio_glide_total) {
+      const float t = static_cast<float>(g_audio_glide_samp) /
+                      static_cast<float>(g_audio_glide_total);
+      g_audio_cv = g_audio_glide_from +
+                   (g_audio_glide_to - g_audio_glide_from) * t;
+      ++g_audio_glide_samp;
+    } else {
+      g_audio_cv = g_audio_glide_to;
+    }
+    // Quantize the CV to the selected DAC grid (12-bit native units;
+    // 16-bit adds 4 fractional bits → 1/16-unit steps).
+    const float cvq = (dac_bits >= 16)
+        ? std::round(g_audio_cv * 16.0f) * 0.0625f
+        : std::round(g_audio_cv);
+    // Recompute frequency only when the quantized CV changes — keeps
+    // the per-sample pow() out of the hot path.
+    if (cvq != g_audio_cvq) {
+      g_audio_cvq = cvq;
+      const float midi = 24.0f + cvq / 68.0f + pitch_offset;
+      const float freq = 440.0f * std::pow(2.0f, (midi - 69.0f) / 12.0f);
+      g_audio_phase_inc = kTwoPi * freq / static_cast<float>(kAudioSampleRate);
+    }
+    const float phase_inc = g_audio_phase_inc;
     switch (g_audio_env_stage) {
       case EnvStage::Attack:
         g_audio_env += atk_per_s;
@@ -2336,6 +2415,6 @@ int main() {
   delete g_clear_cv_item;    delete g_clear_trig_item;
   delete g_run_item;         delete g_cv_source_item;
   delete g_dig_in_item;      delete g_step_dir_item;
-  delete g_font_item;
+  delete g_font_item;        delete g_glide_item;
   return 0;
 }
