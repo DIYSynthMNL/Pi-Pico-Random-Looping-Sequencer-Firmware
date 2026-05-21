@@ -183,6 +183,7 @@ seq::NumericalItem*       g_steps_item        = nullptr;
 seq::NumericalItem*       g_octaves_item      = nullptr;
 seq::NumericalItem*       g_start_note_item   = nullptr;
 seq::NumericalItem*       g_glide_item        = nullptr;  // #36 glide
+seq::NumericalItem*       g_cv_reach_item     = nullptr;  // #41 CV reach
 seq::NumericalItem*       g_euclid_item       = nullptr;  // #37 euclid pulses
 seq::NumericalItem*       g_euclid_rot_item   = nullptr;  // #37 euclid rotate
 seq::NumericalItem*       g_swing_item        = nullptr;  // #39 swing
@@ -1001,6 +1002,7 @@ static void SaveStateLocked() {
   std::fprintf(f, "step_dir_idx=%d\n",    g_step_dir_item   ? g_step_dir_item->selected_index() : 0);
   std::fprintf(f, "font_idx=%d\n",        g_font_item       ? g_font_item->selected_index() : 1);
   std::fprintf(f, "glide_pct=%d\n",       g_glide_item      ? g_glide_item->value() : 0);
+  std::fprintf(f, "cv_reach=%d\n",        g_cv_reach_item   ? g_cv_reach_item->value() : 4);
   std::fprintf(f, "euclid_pulses=%d\n",   g_euclid_item     ? g_euclid_item->value() : 0);
   std::fprintf(f, "euclid_rotate=%d\n",   g_euclid_rot_item ? g_euclid_rot_item->value() : 0);
   std::fprintf(f, "swing_pct=%d\n",       g_swing_item      ? g_swing_item->value() : 50);
@@ -1078,6 +1080,7 @@ static void LoadStateLocked() {
     else if (!std::strcmp(key, "step_dir_idx"))    { if (g_step_dir_item)   g_step_dir_item->set_selected_index(i()); }
     else if (!std::strcmp(key, "font_idx"))        { if (g_font_item)       g_font_item->set_selected_index(i()); }
     else if (!std::strcmp(key, "glide_pct"))       { if (g_glide_item)      g_glide_item->set_value(i()); }
+    else if (!std::strcmp(key, "cv_reach"))        { if (g_cv_reach_item)   g_cv_reach_item->set_value(i()); }
     else if (!std::strcmp(key, "euclid_pulses"))   { if (g_euclid_item)     g_euclid_item->set_value(i()); }
     else if (!std::strcmp(key, "euclid_rotate"))   { if (g_euclid_rot_item) g_euclid_rot_item->set_value(i()); }
     else if (!std::strcmp(key, "swing_pct"))       { if (g_swing_item)      g_swing_item->set_value(i()); }
@@ -1300,6 +1303,7 @@ static void OnMenuCommit(void* /*user*/) {
   g_vparams.glide_pct          = g_glide_item->value();
   g_vparams.euclid_pulses      = g_euclid_item->value();
   g_vparams.euclid_rotate      = g_euclid_rot_item->value();
+  g_vparams.cv_reach           = g_cv_reach_item->value();
   g_vparams.cv_lock_mask       = g_cv_lock_item->mask();
   g_vparams.trig_lock_mask     = g_trig_lock_item->mask();
 
@@ -1372,6 +1376,7 @@ static void BuildMenu() {
                                                seq::kMaxOctaves, 1);
   g_start_note_item   = new seq::NumericalItem("Start note",0,  0, 36, 1);
   g_glide_item        = new seq::NumericalItem("Glide%",    0,  0, 100, 5);
+  g_cv_reach_item     = new seq::NumericalItem("CV Reach",  4,  1,  24, 1);
   g_step_rate_item    = new seq::GridSelectItem(
       "Step rate", kStepRateNames, kStepRateCount, kStepRateDefault,
       /*cols=*/3);
@@ -1416,7 +1421,7 @@ static void BuildMenu() {
   };
   g_pitch_items = {
     &g_back_item, g_scale_item, g_octaves_item, g_start_note_item,
-    g_glide_item, g_cv_prob_item, g_cv_lock_item,
+    g_glide_item, g_cv_prob_item, g_cv_reach_item, g_cv_lock_item,
   };
   g_rhythm_items = {
     &g_back_item, g_euclid_item, g_euclid_rot_item, g_swing_item,
@@ -1991,6 +1996,7 @@ static void RenderParamsWindow() {
   int  cv_prob, trig_prob, trig_len, steps, octs, start_note, step_rate_idx;
   bool play_on;
   int  cv_source_idx, dig_in_idx, scale_idx, glide, euclid, euclid_rot, swing;
+  int  cv_reach;
   {
     std::lock_guard<std::mutex> lk(g_mutex);
     play_on       = g_run_item->value();
@@ -2005,6 +2011,7 @@ static void RenderParamsWindow() {
     dig_in_idx    = g_dig_in_item->selected_index();
     scale_idx     = g_scale_item->selected_index();
     glide         = g_glide_item->value();
+    cv_reach      = g_cv_reach_item->value();
     euclid        = g_euclid_item->value();
     euclid_rot    = g_euclid_rot_item->value();
     swing         = g_swing_item->value();
@@ -2071,6 +2078,7 @@ static void RenderParamsWindow() {
   changed |= ImGui::SliderInt("Start note",    &start_note, 0, 36);
   changed |= ImGui::SliderInt("Glide %",       &glide,      0, 100);
   changed |= ImGui::SliderInt("CV change %",   &cv_prob,    0, 100);
+  changed |= ImGui::SliderInt("CV reach",      &cv_reach,   1, 24);
 
   ImGui::SeparatorText("Rhythm");
   changed |= ImGui::SliderInt("Euclid pulses", &euclid,     0, seq::kMaxSteps);
@@ -2117,6 +2125,7 @@ static void RenderParamsWindow() {
     g_octaves_item   ->set_value(octs);
     g_start_note_item->set_value(start_note);
     g_glide_item     ->set_value(glide);
+    g_cv_reach_item  ->set_value(cv_reach);
     g_euclid_item    ->set_value(euclid);
     g_euclid_rot_item->set_value(euclid_rot);
     g_step_rate_item ->set_selected_index(step_rate_idx);
@@ -2512,6 +2521,7 @@ int main() {
   delete g_run_item;         delete g_cv_source_item;
   delete g_dig_in_item;      delete g_step_dir_item;
   delete g_font_item;        delete g_glide_item;
+  delete g_cv_reach_item;
   delete g_euclid_item;      delete g_euclid_rot_item;
   delete g_swing_item;       delete g_cv_lock_item;
   delete g_trig_lock_item;

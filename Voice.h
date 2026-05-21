@@ -60,6 +60,12 @@ struct VoiceParams {
   int  trig_change_pct    = 0;
   int  trig_length_pct    = 50;
 
+  // How far a CV mutation may move, in scale degrees. The new note is a
+  // neighbour-weighted random walk from the current one — a triangular
+  // delta in ±cv_reach, so small steps dominate and big leaps are rare.
+  // 1 = strictly stepwise; large = wide, ≈ fully-random jumpiness.
+  int  cv_reach           = 4;
+
   // Per-voice clock rate. Effective rate = clock_multiplier / clock_divider.
   //   divider only:           1/2, 1/3, 1/4 … (slower than the master clock)
   //   multiplier only:        x2, x3, x4 …    (faster — Sequencer fires

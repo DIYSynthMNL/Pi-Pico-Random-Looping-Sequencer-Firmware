@@ -91,8 +91,27 @@ void Voice::RandomlyChangeCurrentStepCv(const uint16_t* scale, int len) {
   if (!scale || len <= 0) return;
   if (params_.cv_lock_mask & (1u << next_step_)) return;   // step CV frozen
   if (!ProbabilityRoll(params_.cv_change_pct)) return;
-  std::uniform_int_distribution<int> dist(0, len - 1);
-  cv_sequence_[next_step_] = scale[dist(rng_)];
+
+  // Neighbour-weighted random walk. Find the current note's scale index
+  // (nearest match — the stored CV may not be exact after a scale
+  // change), then move by a triangular delta in ±cv_reach so small
+  // intervals dominate. Clamp at the scale ends so the line bounces off
+  // the extremes rather than leaping across.
+  const uint16_t cur = cv_sequence_[next_step_];
+  int cur_idx = 0, best = 0x7FFFFFFF;
+  for (int j = 0; j < len; ++j) {
+    int d = static_cast<int>(scale[j]) - static_cast<int>(cur);
+    if (d < 0) d = -d;
+    if (d < best) { best = d; cur_idx = j; }
+  }
+  int reach = params_.cv_reach;
+  if (reach < 1) reach = 1;
+  std::uniform_int_distribution<int> dd(-reach, reach);
+  const int delta = (dd(rng_) + dd(rng_)) / 2;   // triangular → small steps
+  int idx = cur_idx + delta;
+  if (idx < 0)        idx = 0;
+  if (idx >= len)     idx = len - 1;
+  cv_sequence_[next_step_] = scale[idx];
 }
 
 void Voice::RebuildEuclideanIfNeeded() {
