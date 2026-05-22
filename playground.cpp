@@ -87,12 +87,22 @@ std::atomic<uint32_t>  g_clock_edge_ms{0};// last clock-edge time — pulse blin
 std::atomic<bool>      g_armed{false};
 std::atomic<uint32_t>  g_arm_ms{0};       // host-ms when the transport armed
 
+// "VOICE n" overlay deadline — set when the active voice is cycled, so
+// the playback view flashes which voice is now selected.
+std::atomic<uint32_t>  g_voice_flash_until_ms{0};
+
 // Simulated DAC resolution — 12 (hardware-native) or 16 (sim-only, for
 // A/B-ing glide smoothness). The audition callback quantizes its
 // per-sample glide to this grid.
 std::atomic<int>       g_dac_bits{12};
 uint16_t               g_disp_cv[seq::kMaxSteps]      = {0};
 uint8_t                g_disp_trig_grid[seq::kMaxSteps] = {0};
+
+// Per-voice display snapshots — the scalars/arrays above mirror only
+// the active voice; these hold all voices for the all-voices layout.
+// Written by the clock thread under g_mutex.
+int      g_disp_step_all[seq::Sequencer::kVoiceCount] = {0};
+uint8_t  g_disp_trig_grid_all[seq::Sequencer::kVoiceCount][seq::kMaxSteps] = {{0}};
 
 seq::FakeOled          g_oled;
 
@@ -258,6 +268,7 @@ std::atomic<uint32_t> g_tap_flash_until_ms_{0};
 //  their definitions appear below.
 // ============================================================
 static void DoCyclePlaybackLayout();
+static void DoCycleVoice();
 static void DoTogglePlay();
 static void DoTapTempo();
 
@@ -427,7 +438,8 @@ class PlaybackView : public seq::View {
     Card      = 3,
     Overview  = 4,
     Ring      = 5,
-    Count     = 6
+    AllVoices = 6,
+    Count     = 7
   };
 
   void Draw(seq::FakeOled& oled) const override {
@@ -442,10 +454,12 @@ class PlaybackView : public seq::View {
       case Layout::Card:      DrawCard(oled);      break;
       case Layout::Overview:  DrawOverview(oled);  break;
       case Layout::Ring:      DrawRing(oled);      break;
+      case Layout::AllVoices: DrawAllVoices(oled); break;
       case Layout::Grid:
       default:                DrawGrid(oled);      break;
     }
     DrawIdleOverlay(oled);
+    DrawVoiceFlash(oled);
     DrawLayoutHint(oled);
   }
 
@@ -542,12 +556,15 @@ class PlaybackView : public seq::View {
     // tight render, advance to the next 6-px slot for the rest of the
     // header (so the scale name lines up at a stable column).
     int pen = DrawTightText(oled, 10, 1, now_note);
-    // Pad to column x=32 so scale always starts at the same place
+    // Pad to column x=32 so the tail always starts at the same place
     // regardless of note width — keeps the rest of the header stable.
     if (pen < 32) pen = 32;
+    // "Vn scl 05/16" — active voice, 3-char scale abbreviation, step
+    // counter. Scale is abbreviated to keep room for the voice tag;
+    // the full name lives in the Pitch menu and the Card layout.
     char tail[24];
-    std::snprintf(tail, sizeof(tail), "%-6.6s %02d/%02d",
-                  scale, step + 1, steps);
+    std::snprintf(tail, sizeof(tail), "V%d %-3.3s %02d/%02d",
+                  g_active_voice.load() + 1, scale, step + 1, steps);
     oled.Text(pen, 1, tail);
 
     // Direction indicator just to the left of the trig area. Picks an
@@ -1029,6 +1046,50 @@ class PlaybackView : public seq::View {
     std::snprintf(l2, sizeof(l2), "CLOCK%.*s", dots, "...");
     const int slab = (5 + 3) * 6;   // width reserved for "CLOCK" + 3 dots
     oled.Text(bx + (bw - slab) / 2, by + 15, l2, false);
+  }
+
+  // ---- "VOICE n" flash — shown briefly after the voice is cycled ----
+  void DrawVoiceFlash(seq::FakeOled& oled) const {
+    if (NowMs() >= g_voice_flash_until_ms.load()) return;
+    constexpr int bx = 30, by = 22, bw = 68, bh = 20;
+    oled.FillRect(bx, by, bw, bh, true);
+    oled.Rect(bx + 1, by + 1, bw - 2, bh - 2, false);
+    char l[12];
+    std::snprintf(l, sizeof(l), "VOICE %d", g_active_voice.load() + 1);
+    const int w = static_cast<int>(std::strlen(l)) * 6;
+    oled.Text(bx + (bw - w) / 2, by + (bh - 8) / 2, l, false);
+  }
+
+  // ---- Layout 6: all voices — 4 stacked step lanes ----
+  // Each lane is one voice's trigger pattern as a row of cells; the
+  // active voice's label is an inverted chip; the current step inverts
+  // its cell so the playhead reads on every lane at once.
+  void DrawAllVoices(seq::FakeOled& oled) const {
+    const int active = g_active_voice.load();
+    constexpr int kLaneTop = 14, kLaneH = 12, kStripX = 16;
+    for (int v = 0; v < seq::Sequencer::kVoiceCount; ++v) {
+      const int  ly        = kLaneTop + v * kLaneH;
+      const bool is_active = (v == active);
+
+      char vl[4];
+      std::snprintf(vl, sizeof(vl), "V%d", v + 1);
+      if (is_active) oled.FillRect(0, ly, 13, 9, true);
+      oled.Text(1, ly + 1, vl, !is_active);
+
+      int n = g_vparams[v].number_of_steps;
+      if (n < 1) n = 1;
+      if (n > seq::kMaxSteps) n = seq::kMaxSteps;
+      const int sw  = (128 - kStripX) / n;
+      const int cur = g_disp_step_all[v];
+      for (int s = 0; s < n; ++s) {
+        const int  x    = kStripX + s * sw;
+        const bool trig = g_disp_trig_grid_all[v][s] != 0;
+        // Current step inverts the cell fill so the playhead reads.
+        const bool fill = trig ^ (s == cur);
+        if (fill) oled.FillRect(x, ly, sw - 1, 9, true);
+        else      oled.Rect(x, ly, sw - 1, 9);
+      }
+    }
   }
 };
 
@@ -1675,6 +1736,14 @@ static void ClockThreadMain() {
       std::memcpy(g_disp_cv,        v.cv_sequence(),      sizeof(g_disp_cv));
       std::memcpy(g_disp_trig_grid, v.trigger_sequence(), sizeof(g_disp_trig_grid));
 
+      // Per-voice snapshots for the all-voices layout.
+      for (int vi = 0; vi < seq::Sequencer::kVoiceCount; ++vi) {
+        const seq::Voice& vv = g_sequencer.voice(vi);
+        g_disp_step_all[vi] = vv.last_played_step();
+        std::memcpy(g_disp_trig_grid_all[vi], vv.trigger_sequence(),
+                    sizeof(g_disp_trig_grid_all[vi]));
+      }
+
       // Armed-state tracking: when the transport flips on, arm the
       // "waiting for clock" overlay; clear it once the first step
       // advances after arming (a clock edge has been received).
@@ -2012,6 +2081,18 @@ static void DoCyclePlaybackLayout() {
   g_playback_view.CycleLayout();
 }
 
+// Cycle the active voice V1 -> V2 -> V3 -> V4 -> V1. Re-targets the
+// per-voice menu items and flashes a "VOICE n" overlay. Bound to the
+// Tab key and a Hardware-window button.
+static void DoCycleVoice() {
+  std::lock_guard<std::mutex> lk(g_mutex);
+  const int v = (g_active_voice.load() + 1) % seq::Sequencer::kVoiceCount;
+  g_active_voice.store(v);
+  if (g_voice_item) g_voice_item->set_selected_index(v);
+  LoadMenuItemsFromActiveVoice();
+  g_voice_flash_until_ms.store(NowMs() + 900);
+}
+
 // Transport toggle — flips engine "Play" param via the menu item, which
 // also fires OnMenuCommit so the engine and all other surfaces see the
 // change. Bound to P key + big PLAY/STOP banner button.
@@ -2089,6 +2170,14 @@ static void RenderHardwareWindow() {
   if (ImGui::Button("Digital in (D)",   ImVec2(140, 0))) g_digital_pulse_request.store(true);
   if (ImGui::Button("Reset (R)",        ImVec2(140, 0))) g_reset_request.store(true);
 
+  ImGui::SeparatorText("Voice");
+  {
+    char vb[48];
+    std::snprintf(vb, sizeof(vb), "Cycle voice  (active: V%d)  [Tab]",
+                  g_active_voice.load() + 1);
+    if (ImGui::Button(vb, ImVec2(-FLT_MIN, 0))) DoCycleVoice();
+  }
+
   ImGui::SeparatorText("Hardware keyboard reference");
   ImGui::BeginTable("hwkeys", 2, ImGuiTableFlags_SizingFixedFit);
   auto row = [](const char* k, const char* v) {
@@ -2102,6 +2191,7 @@ static void RenderHardwareWindow() {
   row("G",            "Manual clock pulse");
   row("D",            "Digital-in pulse");
   row("R",            "Reset transport");
+  row("Tab",          "Cycle active voice");
   ImGui::EndTable();
 
   ImGui::End();
@@ -2384,6 +2474,9 @@ static void OnKey(GLFWwindow* win, int key, int /*sc*/, int action, int /*mods*/
       break;
     case GLFW_KEY_V:
       if (action == GLFW_PRESS) DoCyclePlaybackLayout();
+      break;
+    case GLFW_KEY_TAB:
+      if (action == GLFW_PRESS) DoCycleVoice();
       break;
     case GLFW_KEY_M:
       if (action == GLFW_PRESS) DoOpenMainMenu();
