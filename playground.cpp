@@ -53,7 +53,11 @@ namespace {
 std::mutex             g_mutex;          // guards Sequencer + Menu items + scale buffer
 
 seq::Sequencer         g_sequencer;
-seq::VoiceParams       g_vparams;        // mirror of voice(0) params
+// Per-voice mirror of each Voice's params — the menu's working copy,
+// one entry per voice. g_active_voice is the voice the menu currently
+// edits and the active-voice playback views / audition follow.
+seq::VoiceParams       g_vparams[seq::Sequencer::kVoiceCount];
+std::atomic<int>       g_active_voice{0};
 seq::SequencerParams   g_sparams;
 
 // Quantizer scale buffer the host owns.
@@ -300,16 +304,16 @@ static void RebuildScale_locked() {
 // caller already holds g_mutex (the menu OnPress path runs under lock),
 // so these touch engine state directly.
 static void ActionClearCv(void* /*user*/) {
-  g_sequencer.voice(0).ClearCv(g_scale, g_scale_count);
+  g_sequencer.voice(g_active_voice.load()).ClearCv(g_scale, g_scale_count);
 }
 static void ActionClearTriggers(void* /*user*/) {
-  g_sequencer.voice(0).ClearTriggers();
+  g_sequencer.voice(g_active_voice.load()).ClearTriggers();
 }
 static void ActionRotateFwd(void* /*user*/) {
-  g_sequencer.voice(0).RotatePattern(+1);
+  g_sequencer.voice(g_active_voice.load()).RotatePattern(+1);
 }
 static void ActionRotateBack(void* /*user*/) {
-  g_sequencer.voice(0).RotatePattern(-1);
+  g_sequencer.voice(g_active_voice.load()).RotatePattern(-1);
 }
 
 // ============================================================
@@ -1338,30 +1342,32 @@ static seq::View* MainView() { return &g_main_view; }
 //  Menu commit callback — sync menu items into engine params
 // ============================================================
 static void OnMenuCommit(void* /*user*/) {
+  // The per-voice menu items edit whichever voice is active.
+  const int av = g_active_voice.load();
   g_scale_idx                  = g_scale_item->selected_index();
-  g_vparams.cv_change_pct      = g_cv_prob_item->value();
-  g_vparams.trig_change_pct    = g_trig_prob_item->value();
-  g_vparams.trig_length_pct    = g_trig_length_item->value();
-  g_vparams.number_of_steps    = g_steps_item->value();
+  g_vparams[av].cv_change_pct  = g_cv_prob_item->value();
+  g_vparams[av].trig_change_pct    = g_trig_prob_item->value();
+  g_vparams[av].trig_length_pct    = g_trig_length_item->value();
+  g_vparams[av].number_of_steps    = g_steps_item->value();
   g_octaves                    = g_octaves_item->value();
   g_starting_note              = g_start_note_item->value();
   {
     const int rate_idx = g_step_rate_item->selected_index();
     const auto& m = kStepRateMap[
         (rate_idx >= 0 && rate_idx < kStepRateCount) ? rate_idx : kStepRateDefault];
-    g_vparams.clock_divider    = m.div;
-    g_vparams.clock_multiplier = m.mult;
+    g_vparams[av].clock_divider    = m.div;
+    g_vparams[av].clock_multiplier = m.mult;
   }
-  g_vparams.cv_source          = static_cast<seq::CvSource>(
+  g_vparams[av].cv_source          = static_cast<seq::CvSource>(
       g_cv_source_item->selected_index());
-  g_vparams.step_direction     = static_cast<seq::StepDirection>(
+  g_vparams[av].step_direction     = static_cast<seq::StepDirection>(
       g_step_dir_item->selected_index());
-  g_vparams.glide_pct          = g_glide_item->value();
-  g_vparams.euclid_pulses      = g_euclid_item->value();
-  g_vparams.euclid_rotate      = g_euclid_rot_item->value();
-  g_vparams.cv_reach           = g_cv_reach_item->value();
-  g_vparams.cv_lock_mask       = g_cv_lock_item->mask();
-  g_vparams.trig_lock_mask     = g_trig_lock_item->mask();
+  g_vparams[av].glide_pct          = g_glide_item->value();
+  g_vparams[av].euclid_pulses      = g_euclid_item->value();
+  g_vparams[av].euclid_rotate      = g_euclid_rot_item->value();
+  g_vparams[av].cv_reach           = g_cv_reach_item->value();
+  g_vparams[av].cv_lock_mask       = g_cv_lock_item->mask();
+  g_vparams[av].trig_lock_mask     = g_trig_lock_item->mask();
 
   g_sparams.enabled            = g_run_item->value();
   g_sparams.digital_in_mode    = static_cast<seq::DigitalInMode>(
@@ -1377,7 +1383,7 @@ static void OnMenuCommit(void* /*user*/) {
       seq::FakeOled::SetFont(static_cast<seq::FontId>(fi));
     }
   }
-  g_sequencer.voice(0).SetParams(g_vparams);
+  g_sequencer.voice(av).SetParams(g_vparams[av]);
   RebuildScale_locked();   // also re-applies g_sparams via Sequencer::SetParams
   SaveStateLocked();        // persist after every menu commit
 }
@@ -1601,7 +1607,8 @@ static void ClockThreadMain() {
       // internal; external clocking arrives via the manual-pulse path.
       g_sequencer.Tick(now_ms);
 
-      const seq::Voice& v = g_sequencer.voice(0);
+      // Display mirrors follow the active voice (Phase 1: always 0).
+      const seq::Voice& v = g_sequencer.voice(g_active_voice.load());
       g_disp_step.store(v.last_played_step());
       // g_disp_dac = the step's target CV (stable per step → clean note
       // names). g_glide_ms = how long the audition should take to glide

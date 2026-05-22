@@ -3,8 +3,9 @@
 // according to each voice's clock divider, and holds the shared transport
 // state + quantizer scale.
 //
-// Phase A ships with kVoiceCount = 1. Bumping to 4 (or any N) is a single
-// constant change plus a per-voice menu page.
+// kVoiceCount is the polyphony. The engine loops over it everywhere, so
+// the count is a single constant; the host supplies a per-voice menu
+// page and picks which voice the UI currently edits.
 //
 // Host responsibilities (unchanged from the v0.2 engine API):
 //   - measure `now_ms` somehow
@@ -52,7 +53,7 @@ struct SequencerParams {
 
 class Sequencer {
  public:
-  static constexpr int kVoiceCount = 1;
+  static constexpr int kVoiceCount = 4;
 
   void Init();
   void Reset();        // resets all voices to step 0
