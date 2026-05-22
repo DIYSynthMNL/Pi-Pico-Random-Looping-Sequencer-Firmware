@@ -107,12 +107,11 @@ uint8_t  g_disp_trig_grid_all[seq::Sequencer::kVoiceCount][seq::kMaxSteps] = {{0
 seq::FakeOled          g_oled;
 
 // ============================================================
-//  Audition — desktop-only synth voice
+//  Audition — desktop-only polyphonic synth
 // ============================================================
-// Reads voice(0).last_dac() + trig_active() via the existing display
-// atomics, drives a sine oscillator gated by an AR envelope. Lets you
-// *hear* what the engine is emitting without patching any external
-// hardware. Audio output via PortAudio at 48 kHz stereo.
+// One sine-plus-AR-envelope synth voice per engine voice, summed to a
+// stereo bus. Lets you *hear* the polyphony the engine is emitting
+// without patching external hardware. Audio via PortAudio, 48 kHz.
 constexpr int   kAudioSampleRate = 48000;
 constexpr float kTwoPi           = 6.28318530717958647692f;
 
@@ -122,24 +121,39 @@ std::atomic<float> g_audition_attack_ms{8.0f};
 std::atomic<float> g_audition_release_ms{300.0f};
 std::atomic<float> g_audition_pitch_semis{0.0f};  // global transpose, ±48 semitones
 
-// Audio-thread-only state (the audio thread is the only writer).
-float g_audio_phase     = 0.0f;
-float g_audio_env       = 0.0f;
-bool  g_audio_prev_trig = false;
-// Per-sample glide state. g_audio_cv is the live CV in 12-bit native
-// units; it lerps from _from to _to over _total samples. -1 = not yet
-// initialised (snap to the first step target).
-float    g_audio_cv          = -1.0f;
-float    g_audio_glide_from  = 0.0f;
-float    g_audio_glide_to    = 0.0f;
-uint32_t g_audio_glide_samp  = 0;
-uint32_t g_audio_glide_total = 0;
-uint16_t g_audio_last_target = 0xFFFF;
-float    g_audio_cvq         = -1.0e9f;   // last quantized CV (freq cache key)
-float    g_audio_phase_inc   = 0.0f;
-float    g_audio_last_pitch  = 0.0f;
 enum class EnvStage : uint8_t { Idle, Attack, Sustain, Release };
-EnvStage g_audio_env_stage = EnvStage::Idle;
+
+// One audition synth voice. Audio-thread-only state (the audio thread
+// is the only writer). cv is the live CV in 12-bit native units; it
+// lerps from glide_from to glide_to over glide_total samples. cv == -1
+// means not yet initialised (snap to the first step target).
+struct AudioVoice {
+  float    phase       = 0.0f;
+  float    env         = 0.0f;
+  bool     prev_trig   = false;
+  EnvStage env_stage   = EnvStage::Idle;
+  float    cv          = -1.0f;
+  float    glide_from  = 0.0f;
+  float    glide_to    = 0.0f;
+  uint32_t glide_samp  = 0;
+  uint32_t glide_total = 0;
+  uint16_t last_target = 0xFFFF;
+  float    cvq         = -1.0e9f;   // last quantized CV (freq cache key)
+  float    phase_inc   = 0.0f;
+};
+AudioVoice g_audio_voices[seq::Sequencer::kVoiceCount];
+float      g_audio_last_pitch = 0.0f;   // pitch transpose is global
+
+// Per-voice audio inputs — written by the clock thread, read lock-free
+// by the audio callback.
+std::atomic<uint16_t> g_voice_dac[seq::Sequencer::kVoiceCount]      = {};
+std::atomic<uint32_t> g_voice_glide_ms[seq::Sequencer::kVoiceCount] = {};
+std::atomic<bool>     g_voice_trig[seq::Sequencer::kVoiceCount]     = {};
+
+// Sim-only per-voice audition mute — silences that voice in the mix
+// without touching the engine, so you can solo voices while building
+// a 4-voice pattern.
+std::atomic<bool>     g_voice_mute[seq::Sequencer::kVoiceCount]     = {};
 
 // CV source labels — index = enum value.
 constexpr const char*  kCvSourceNames[]   = { "Normal", "Test", "Tuning" };
@@ -1736,12 +1750,16 @@ static void ClockThreadMain() {
       std::memcpy(g_disp_cv,        v.cv_sequence(),      sizeof(g_disp_cv));
       std::memcpy(g_disp_trig_grid, v.trigger_sequence(), sizeof(g_disp_trig_grid));
 
-      // Per-voice snapshots for the all-voices layout.
+      // Per-voice snapshots for the all-voices layout + the
+      // polyphonic audition (audio callback reads g_voice_* lock-free).
       for (int vi = 0; vi < seq::Sequencer::kVoiceCount; ++vi) {
         const seq::Voice& vv = g_sequencer.voice(vi);
         g_disp_step_all[vi] = vv.last_played_step();
         std::memcpy(g_disp_trig_grid_all[vi], vv.trigger_sequence(),
                     sizeof(g_disp_trig_grid_all[vi]));
+        g_voice_dac[vi].store(vv.last_dac(),         std::memory_order_relaxed);
+        g_voice_glide_ms[vi].store(vv.glide_ms_total(), std::memory_order_relaxed);
+        g_voice_trig[vi].store(vv.trig_active(),     std::memory_order_relaxed);
       }
 
       // Armed-state tracking: when the transport flips on, arm the
@@ -1866,6 +1884,18 @@ static void RenderSimWindow() {
   ImGui::SeparatorText("Audition — hear the engine");
   bool aud = g_audition_enabled.load();
   if (ImGui::Checkbox("Audio on (A)", &aud)) g_audition_enabled.store(aud);
+  // Per-voice mute — silences a voice in the mix without touching the
+  // engine. The active voice's button is tinted so it's easy to find.
+  ImGui::TextUnformatted("Mute:");
+  for (int v = 0; v < seq::Sequencer::kVoiceCount; ++v) {
+    ImGui::SameLine();
+    const bool muted = g_voice_mute[v].load();
+    if (muted) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.7f, 0.2f, 0.2f, 1.0f));
+    char lbl[12];
+    std::snprintf(lbl, sizeof(lbl), "V%d##mute", v + 1);
+    if (ImGui::Button(lbl, ImVec2(40, 0))) g_voice_mute[v].store(!muted);
+    if (muted) ImGui::PopStyleColor();
+  }
   float vol = g_audition_volume.load();
   if (ImGui::SliderFloat("Volume",        &vol,   0.0f, 1.0f,    "%.2f")) g_audition_volume.store(vol);
   float pitch = g_audition_pitch_semis.load();
@@ -2518,96 +2548,101 @@ static int AuditionCb(const void* /*input*/, void* output,
     return paContinue;
   }
 
-  const uint16_t target       = g_disp_dac.load(std::memory_order_relaxed);
-  const uint32_t glide_ms     = g_glide_ms.load(std::memory_order_relaxed);
-  const int      dac_bits     = g_dac_bits.load(std::memory_order_relaxed);
-  const bool     trig         = g_disp_trig.load(std::memory_order_relaxed);
-  const float    volume       = g_audition_volume.load(std::memory_order_relaxed);
-  const float    attack_ms    = g_audition_attack_ms.load(std::memory_order_relaxed);
-  const float    release_ms   = g_audition_release_ms.load(std::memory_order_relaxed);
-  const float    pitch_offset = g_audition_pitch_semis.load(std::memory_order_relaxed);
+  const int   dac_bits     = g_dac_bits.load(std::memory_order_relaxed);
+  const float volume       = g_audition_volume.load(std::memory_order_relaxed);
+  const float attack_ms    = g_audition_attack_ms.load(std::memory_order_relaxed);
+  const float release_ms   = g_audition_release_ms.load(std::memory_order_relaxed);
+  const float pitch_offset = g_audition_pitch_semis.load(std::memory_order_relaxed);
 
-  // Edge-detect trig → env state transitions
-  if (trig && !g_audio_prev_trig)        g_audio_env_stage = EnvStage::Attack;
-  else if (!trig && g_audio_prev_trig)   g_audio_env_stage = EnvStage::Release;
-  g_audio_prev_trig = trig;
-
-  // Per-sample glide. The audio runs its own linear glide (rather than
-  // reading an engine-computed value once per buffer) so it can quantize
-  // every sample to the selected DAC grid — that's what makes a 12-bit
-  // glide audibly stepped and a 16-bit one smooth.
-  if (g_audio_cv < 0.0f) g_audio_cv = static_cast<float>(target);
-  if (target != g_audio_last_target) {
-    g_audio_last_target = target;
-    g_audio_glide_from  = g_audio_cv;
-    g_audio_glide_to    = static_cast<float>(target);
-    g_audio_glide_total = glide_ms * kAudioSampleRate / 1000u;
-    g_audio_glide_samp  = 0;
-  }
-  // Pitch-transpose changes invalidate the frequency cache.
-  if (pitch_offset != g_audio_last_pitch) {
-    g_audio_last_pitch = pitch_offset;
-    g_audio_cvq        = -1.0e9f;
-  }
+  // Pitch-transpose changes invalidate every voice's frequency cache.
+  const bool pitch_changed = (pitch_offset != g_audio_last_pitch);
+  g_audio_last_pitch = pitch_offset;
 
   const float atk_per_s = 1.0f / (attack_ms  * 0.001f * kAudioSampleRate);
   const float rel_per_s = 1.0f / (release_ms * 0.001f * kAudioSampleRate);
 
-  for (unsigned long i = 0; i < frames; ++i) {
-    // Advance the linear glide.
-    if (g_audio_glide_samp < g_audio_glide_total) {
-      const float t = static_cast<float>(g_audio_glide_samp) /
-                      static_cast<float>(g_audio_glide_total);
-      g_audio_cv = g_audio_glide_from +
-                   (g_audio_glide_to - g_audio_glide_from) * t;
-      ++g_audio_glide_samp;
-    } else {
-      g_audio_cv = g_audio_glide_to;
-    }
-    // Quantize the CV to the selected DAC grid (12-bit native units;
-    // 16-bit adds 4 fractional bits → 1/16-unit steps).
-    const float cvq = (dac_bits >= 16)
-        ? std::round(g_audio_cv * 16.0f) * 0.0625f
-        : std::round(g_audio_cv);
-    // Recompute frequency only when the quantized CV changes — keeps
-    // the per-sample pow() out of the hot path.
-    if (cvq != g_audio_cvq) {
-      g_audio_cvq = cvq;
-      const float midi = 24.0f + cvq / 68.0f + pitch_offset;
-      const float freq = 440.0f * std::pow(2.0f, (midi - 69.0f) / 12.0f);
-      g_audio_phase_inc = kTwoPi * freq / static_cast<float>(kAudioSampleRate);
-    }
-    const float phase_inc = g_audio_phase_inc;
-    switch (g_audio_env_stage) {
-      case EnvStage::Attack:
-        g_audio_env += atk_per_s;
-        if (g_audio_env >= 1.0f) {
-          g_audio_env       = 1.0f;
-          g_audio_env_stage = EnvStage::Sustain;
-        }
-        break;
-      case EnvStage::Sustain:
-        g_audio_env = 1.0f;
-        break;
-      case EnvStage::Release:
-        g_audio_env -= rel_per_s;
-        if (g_audio_env <= 0.0f) {
-          g_audio_env       = 0.0f;
-          g_audio_env_stage = EnvStage::Idle;
-        }
-        break;
-      case EnvStage::Idle:
-      default:
-        g_audio_env = 0.0f;
-        break;
-    }
+  // Per-buffer setup for each voice: env transitions + glide retarget.
+  for (int v = 0; v < seq::Sequencer::kVoiceCount; ++v) {
+    AudioVoice&    av       = g_audio_voices[v];
+    const uint16_t target   = g_voice_dac[v].load(std::memory_order_relaxed);
+    const uint32_t glide_ms = g_voice_glide_ms[v].load(std::memory_order_relaxed);
+    const bool     trig     = g_voice_trig[v].load(std::memory_order_relaxed);
 
-    const float s = std::sin(g_audio_phase) * g_audio_env * volume;
+    if (trig && !av.prev_trig)      av.env_stage = EnvStage::Attack;
+    else if (!trig && av.prev_trig) av.env_stage = EnvStage::Release;
+    av.prev_trig = trig;
+
+    if (av.cv < 0.0f) av.cv = static_cast<float>(target);
+    if (target != av.last_target) {
+      av.last_target = target;
+      av.glide_from  = av.cv;
+      av.glide_to    = static_cast<float>(target);
+      av.glide_total = glide_ms * kAudioSampleRate / 1000u;
+      av.glide_samp  = 0;
+    }
+    if (pitch_changed) av.cvq = -1.0e9f;
+  }
+
+  for (unsigned long i = 0; i < frames; ++i) {
+    float mix = 0.0f;
+    for (int v = 0; v < seq::Sequencer::kVoiceCount; ++v) {
+      AudioVoice& av = g_audio_voices[v];
+
+      // Per-sample linear glide (own glide rather than an engine value
+      // sampled once per buffer, so it can quantize every sample to the
+      // DAC grid — that's what makes a 12-bit glide audibly stepped).
+      if (av.glide_samp < av.glide_total) {
+        const float t = static_cast<float>(av.glide_samp) /
+                        static_cast<float>(av.glide_total);
+        av.cv = av.glide_from + (av.glide_to - av.glide_from) * t;
+        ++av.glide_samp;
+      } else {
+        av.cv = av.glide_to;
+      }
+      // Quantize to the selected DAC grid (12-bit native; 16-bit adds
+      // 4 fractional bits → 1/16-unit steps).
+      const float cvq = (dac_bits >= 16)
+          ? std::round(av.cv * 16.0f) * 0.0625f
+          : std::round(av.cv);
+      if (cvq != av.cvq) {
+        av.cvq = cvq;
+        const float midi = 24.0f + cvq / 68.0f + pitch_offset;
+        const float freq = 440.0f * std::pow(2.0f, (midi - 69.0f) / 12.0f);
+        av.phase_inc = kTwoPi * freq / static_cast<float>(kAudioSampleRate);
+      }
+      switch (av.env_stage) {
+        case EnvStage::Attack:
+          av.env += atk_per_s;
+          if (av.env >= 1.0f) { av.env = 1.0f; av.env_stage = EnvStage::Sustain; }
+          break;
+        case EnvStage::Sustain:
+          av.env = 1.0f;
+          break;
+        case EnvStage::Release:
+          av.env -= rel_per_s;
+          if (av.env <= 0.0f) { av.env = 0.0f; av.env_stage = EnvStage::Idle; }
+          break;
+        case EnvStage::Idle:
+        default:
+          av.env = 0.0f;
+          break;
+      }
+      // Muted voices still advance phase/env (so unmuting is seamless)
+      // but contribute nothing to the mix.
+      if (!g_voice_mute[v].load(std::memory_order_relaxed)) {
+        mix += std::sin(av.phase) * av.env;
+      }
+      av.phase += av.phase_inc;
+      if (av.phase >  kTwoPi) av.phase -= kTwoPi;
+      if (av.phase < -kTwoPi) av.phase += kTwoPi;
+    }
+    // Sum the voices and clamp — volume controls headroom (4 voices at
+    // full env sum to ±4 before the volume scale).
+    float s = mix * volume;
+    if (s >  1.0f) s =  1.0f;
+    if (s < -1.0f) s = -1.0f;
     out[2 * i + 0] = s;
     out[2 * i + 1] = s;
-    g_audio_phase += phase_inc;
-    if (g_audio_phase >  kTwoPi) g_audio_phase -= kTwoPi;
-    if (g_audio_phase < -kTwoPi) g_audio_phase += kTwoPi;
   }
   return paContinue;
 }
