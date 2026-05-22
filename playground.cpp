@@ -308,6 +308,9 @@ static void OnMenuCommit(void*);
 // OnMenuCommit calls SaveStateLocked.
 static void SaveStateLocked();
 static void LoadStateLocked();
+// Defined with OnMenuCommit; LoadStateLocked calls it to point the menu
+// items at the restored active voice.
+static void LoadMenuItemsFromActiveVoice();
 
 // Suppressed during BuildMenu's startup sequence so the first
 // OnMenuCommit doesn't write a half-initialised state to disk.
@@ -1127,29 +1130,15 @@ static void SaveStateLocked() {
   std::FILE* f = std::fopen(kStateTmpPath, "w");
   if (!f) return;
   std::fprintf(f, "# seq playground state — auto-saved\n");
-  // Menu items
+  // Shared params — one set for the whole module (scale, transport,
+  // clock, swing, font). Per-voice params are written further down.
   std::fprintf(f, "play=%d\n",            g_run_item        ? (g_run_item->value() ? 1 : 0) : 0);
   std::fprintf(f, "scale_idx=%d\n",       g_scale_item      ? g_scale_item->selected_index() : 0);
   std::fprintf(f, "octaves=%d\n",         g_octaves_item    ? g_octaves_item->value() : 1);
   std::fprintf(f, "start_note=%d\n",      g_start_note_item ? g_start_note_item->value() : 0);
-  std::fprintf(f, "steps=%d\n",           g_steps_item      ? g_steps_item->value() : 16);
-  std::fprintf(f, "step_rate_idx=%d\n",   g_step_rate_item  ? g_step_rate_item->selected_index() : kStepRateDefault);
-  std::fprintf(f, "cv_change_pct=%d\n",   g_cv_prob_item    ? g_cv_prob_item->value() : 0);
-  std::fprintf(f, "trig_change_pct=%d\n", g_trig_prob_item  ? g_trig_prob_item->value() : 0);
-  std::fprintf(f, "trig_length_pct=%d\n", g_trig_length_item? g_trig_length_item->value() : 50);
-  std::fprintf(f, "cv_source_idx=%d\n",   g_cv_source_item  ? g_cv_source_item->selected_index() : 0);
   std::fprintf(f, "dig_in_idx=%d\n",      g_dig_in_item     ? g_dig_in_item->selected_index() : 1);
-  std::fprintf(f, "step_dir_idx=%d\n",    g_step_dir_item   ? g_step_dir_item->selected_index() : 0);
   std::fprintf(f, "font_idx=%d\n",        g_font_item       ? g_font_item->selected_index() : 1);
-  std::fprintf(f, "glide_pct=%d\n",       g_glide_item      ? g_glide_item->value() : 0);
-  std::fprintf(f, "cv_reach=%d\n",        g_cv_reach_item   ? g_cv_reach_item->value() : 4);
-  std::fprintf(f, "euclid_pulses=%d\n",   g_euclid_item     ? g_euclid_item->value() : 0);
-  std::fprintf(f, "euclid_rotate=%d\n",   g_euclid_rot_item ? g_euclid_rot_item->value() : 0);
   std::fprintf(f, "swing_pct=%d\n",       g_swing_item      ? g_swing_item->value() : 50);
-  std::fprintf(f, "cv_lock_mask=%u\n",    g_cv_lock_item    ?
-               static_cast<unsigned>(g_cv_lock_item->mask()) : 0u);
-  std::fprintf(f, "trig_lock_mask=%u\n",  g_trig_lock_item  ?
-               static_cast<unsigned>(g_trig_lock_item->mask()) : 0u);
   std::fprintf(f, "dac_bits=%d\n",        g_dac_bits.load());
   std::fprintf(f, "clock_src_idx=%d\n",   g_clock_src_item  ? g_clock_src_item->selected_index() : 0);
   std::fprintf(f, "bpm=%d\n",             g_bpm_item        ? g_bpm_item->value() : 120);
@@ -1169,18 +1158,38 @@ static void SaveStateLocked() {
   std::fprintf(f, "show_sim=%d\n",       g_show_sim       ? 1 : 0);
   std::fprintf(f, "show_inspector=%d\n", g_show_inspector ? 1 : 0);
 
-  // Live sequences (the user's mutating pattern)
-  const seq::Voice& v = g_sequencer.voice(0);
-  const uint16_t* cv = v.cv_sequence();
-  const uint8_t*  tr = v.trigger_sequence();
-  std::fprintf(f, "cv_sequence=");
-  for (int i = 0; i < seq::kMaxSteps; ++i)
-    std::fprintf(f, "%s%u", i ? "," : "", static_cast<unsigned>(cv[i]));
-  std::fprintf(f, "\n");
-  std::fprintf(f, "trigger_sequence=");
-  for (int i = 0; i < seq::kMaxSteps; ++i)
-    std::fprintf(f, "%s%u", i ? "," : "", static_cast<unsigned>(tr[i]));
-  std::fprintf(f, "\n");
+  // Per-voice params + live sequences. Keys are prefixed "vN." so each
+  // voice round-trips independently.
+  std::fprintf(f, "active_voice=%d\n", g_active_voice.load());
+  for (int v = 0; v < seq::Sequencer::kVoiceCount; ++v) {
+    const seq::VoiceParams& vp = g_vparams[v];
+    std::fprintf(f, "v%d.steps=%d\n",      v, vp.number_of_steps);
+    std::fprintf(f, "v%d.cv_change=%d\n",  v, vp.cv_change_pct);
+    std::fprintf(f, "v%d.trig_change=%d\n",v, vp.trig_change_pct);
+    std::fprintf(f, "v%d.trig_len=%d\n",   v, vp.trig_length_pct);
+    std::fprintf(f, "v%d.cv_reach=%d\n",   v, vp.cv_reach);
+    std::fprintf(f, "v%d.div=%d\n",        v, vp.clock_divider);
+    std::fprintf(f, "v%d.mult=%d\n",       v, vp.clock_multiplier);
+    std::fprintf(f, "v%d.cv_source=%d\n",  v, static_cast<int>(vp.cv_source));
+    std::fprintf(f, "v%d.step_dir=%d\n",   v, static_cast<int>(vp.step_direction));
+    std::fprintf(f, "v%d.glide=%d\n",      v, vp.glide_pct);
+    std::fprintf(f, "v%d.euclid=%d\n",     v, vp.euclid_pulses);
+    std::fprintf(f, "v%d.euclid_rot=%d\n", v, vp.euclid_rotate);
+    std::fprintf(f, "v%d.cv_lock=%u\n",    v, static_cast<unsigned>(vp.cv_lock_mask));
+    std::fprintf(f, "v%d.trig_lock=%u\n",  v, static_cast<unsigned>(vp.trig_lock_mask));
+    std::fprintf(f, "v%d.mute=%d\n",       v, g_voice_mute[v].load() ? 1 : 0);
+    const seq::Voice& vv = g_sequencer.voice(v);
+    const uint16_t* cv = vv.cv_sequence();
+    const uint8_t*  tr = vv.trigger_sequence();
+    std::fprintf(f, "v%d.cv_seq=", v);
+    for (int i = 0; i < seq::kMaxSteps; ++i)
+      std::fprintf(f, "%s%u", i ? "," : "", static_cast<unsigned>(cv[i]));
+    std::fprintf(f, "\n");
+    std::fprintf(f, "v%d.trig_seq=", v);
+    for (int i = 0; i < seq::kMaxSteps; ++i)
+      std::fprintf(f, "%s%u", i ? "," : "", static_cast<unsigned>(tr[i]));
+    std::fprintf(f, "\n");
+  }
 
   std::fclose(f);
   std::rename(kStateTmpPath, kStatePath);
@@ -1190,9 +1199,12 @@ static void LoadStateLocked() {
   std::FILE* f = std::fopen(kStatePath, "r");
   if (!f) return;
   char line[2048];
-  uint16_t cv_buf[seq::kMaxSteps]  = {0};
-  uint8_t  tr_buf[seq::kMaxSteps]  = {0};
-  bool     have_cv = false, have_tr = false;
+  // Per-voice sequence buffers — applied to the engine after parsing.
+  uint16_t cv_buf[seq::Sequencer::kVoiceCount][seq::kMaxSteps] = {};
+  uint8_t  tr_buf[seq::Sequencer::kVoiceCount][seq::kMaxSteps] = {};
+  bool     have_cv[seq::Sequencer::kVoiceCount] = {};
+  bool     have_tr[seq::Sequencer::kVoiceCount] = {};
+  int      loaded_active = 0;
   while (std::fgets(line, sizeof(line), f)) {
     if (line[0] == '#' || line[0] == '\n' || line[0] == 0) continue;
     char* eq = std::strchr(line, '=');
@@ -1203,32 +1215,63 @@ static void LoadStateLocked() {
     char* nl = std::strchr(val, '\n');
     if (nl) *nl = 0;
 
-    auto i = [&]() { return std::atoi(val); };
+    auto i  = [&]() { return std::atoi(val); };
     auto fl = [&]() { return static_cast<float>(std::atof(val)); };
 
-    if      (!std::strcmp(key, "play"))            { if (g_run_item)        g_run_item->set_value(i() != 0); }
-    else if (!std::strcmp(key, "scale_idx"))       { if (g_scale_item)      g_scale_item->set_selected_index(i()); }
-    else if (!std::strcmp(key, "octaves"))         { if (g_octaves_item)    g_octaves_item->set_value(i()); }
-    else if (!std::strcmp(key, "start_note"))      { if (g_start_note_item) g_start_note_item->set_value(i()); }
-    else if (!std::strcmp(key, "steps"))           { if (g_steps_item)      g_steps_item->set_value(i()); }
-    else if (!std::strcmp(key, "step_rate_idx"))   { if (g_step_rate_item)  g_step_rate_item->set_selected_index(i()); }
-    else if (!std::strcmp(key, "cv_change_pct"))   { if (g_cv_prob_item)    g_cv_prob_item->set_value(i()); }
-    else if (!std::strcmp(key, "trig_change_pct")) { if (g_trig_prob_item)  g_trig_prob_item->set_value(i()); }
-    else if (!std::strcmp(key, "trig_length_pct")) { if (g_trig_length_item)g_trig_length_item->set_value(i()); }
-    else if (!std::strcmp(key, "cv_source_idx"))   { if (g_cv_source_item)  g_cv_source_item->set_selected_index(i()); }
-    else if (!std::strcmp(key, "dig_in_idx"))      { if (g_dig_in_item)     g_dig_in_item->set_selected_index(i()); }
-    else if (!std::strcmp(key, "step_dir_idx"))    { if (g_step_dir_item)   g_step_dir_item->set_selected_index(i()); }
-    else if (!std::strcmp(key, "font_idx"))        { if (g_font_item)       g_font_item->set_selected_index(i()); }
-    else if (!std::strcmp(key, "glide_pct"))       { if (g_glide_item)      g_glide_item->set_value(i()); }
-    else if (!std::strcmp(key, "cv_reach"))        { if (g_cv_reach_item)   g_cv_reach_item->set_value(i()); }
-    else if (!std::strcmp(key, "euclid_pulses"))   { if (g_euclid_item)     g_euclid_item->set_value(i()); }
-    else if (!std::strcmp(key, "euclid_rotate"))   { if (g_euclid_rot_item) g_euclid_rot_item->set_value(i()); }
-    else if (!std::strcmp(key, "swing_pct"))       { if (g_swing_item)      g_swing_item->set_value(i()); }
-    else if (!std::strcmp(key, "cv_lock_mask"))    { if (g_cv_lock_item)    g_cv_lock_item->set_mask(static_cast<uint16_t>(i())); }
-    else if (!std::strcmp(key, "trig_lock_mask"))  { if (g_trig_lock_item)  g_trig_lock_item->set_mask(static_cast<uint16_t>(i())); }
-    else if (!std::strcmp(key, "dac_bits"))        { g_dac_bits.store(i() == 16 ? 16 : 12); }
-    else if (!std::strcmp(key, "clock_src_idx"))   { if (g_clock_src_item)  g_clock_src_item->set_selected_index(i()); }
-    else if (!std::strcmp(key, "bpm"))             { if (g_bpm_item)        g_bpm_item->set_value(i()); }
+    // Per-voice keys: "vN.field" — parse the index, dispatch on the rest.
+    if (key[0] == 'v' && key[1] >= '0' &&
+        key[1] < '0' + seq::Sequencer::kVoiceCount && key[2] == '.') {
+      const int vidx = key[1] - '0';
+      const char* sk = key + 3;
+      seq::VoiceParams& vp = g_vparams[vidx];
+      if      (!std::strcmp(sk, "steps"))       vp.number_of_steps  = i();
+      else if (!std::strcmp(sk, "cv_change"))   vp.cv_change_pct    = i();
+      else if (!std::strcmp(sk, "trig_change")) vp.trig_change_pct  = i();
+      else if (!std::strcmp(sk, "trig_len"))    vp.trig_length_pct  = i();
+      else if (!std::strcmp(sk, "cv_reach"))    vp.cv_reach         = i();
+      else if (!std::strcmp(sk, "div"))         vp.clock_divider    = i();
+      else if (!std::strcmp(sk, "mult"))        vp.clock_multiplier = i();
+      else if (!std::strcmp(sk, "cv_source"))
+        vp.cv_source = static_cast<seq::CvSource>(i());
+      else if (!std::strcmp(sk, "step_dir"))
+        vp.step_direction = static_cast<seq::StepDirection>(i());
+      else if (!std::strcmp(sk, "glide"))       vp.glide_pct        = i();
+      else if (!std::strcmp(sk, "euclid"))      vp.euclid_pulses    = i();
+      else if (!std::strcmp(sk, "euclid_rot"))  vp.euclid_rotate    = i();
+      else if (!std::strcmp(sk, "cv_lock"))
+        vp.cv_lock_mask = static_cast<uint16_t>(i());
+      else if (!std::strcmp(sk, "trig_lock"))
+        vp.trig_lock_mask = static_cast<uint16_t>(i());
+      else if (!std::strcmp(sk, "mute"))
+        g_voice_mute[vidx].store(i() != 0);
+      else if (!std::strcmp(sk, "cv_seq")) {
+        int n = 0;
+        for (char* tok = std::strtok(val, ","); tok && n < seq::kMaxSteps;
+             tok = std::strtok(nullptr, ","))
+          cv_buf[vidx][n++] = static_cast<uint16_t>(std::atoi(tok));
+        if (n == seq::kMaxSteps) have_cv[vidx] = true;
+      }
+      else if (!std::strcmp(sk, "trig_seq")) {
+        int n = 0;
+        for (char* tok = std::strtok(val, ","); tok && n < seq::kMaxSteps;
+             tok = std::strtok(nullptr, ","))
+          tr_buf[vidx][n++] = static_cast<uint8_t>(std::atoi(tok) != 0);
+        if (n == seq::kMaxSteps) have_tr[vidx] = true;
+      }
+      continue;
+    }
+
+    if      (!std::strcmp(key, "play"))         { if (g_run_item) g_run_item->set_value(i() != 0); }
+    else if (!std::strcmp(key, "scale_idx"))    { if (g_scale_item) g_scale_item->set_selected_index(i()); }
+    else if (!std::strcmp(key, "octaves"))      { if (g_octaves_item) g_octaves_item->set_value(i()); }
+    else if (!std::strcmp(key, "start_note"))   { if (g_start_note_item) g_start_note_item->set_value(i()); }
+    else if (!std::strcmp(key, "dig_in_idx"))   { if (g_dig_in_item) g_dig_in_item->set_selected_index(i()); }
+    else if (!std::strcmp(key, "font_idx"))     { if (g_font_item) g_font_item->set_selected_index(i()); }
+    else if (!std::strcmp(key, "swing_pct"))    { if (g_swing_item) g_swing_item->set_value(i()); }
+    else if (!std::strcmp(key, "dac_bits"))     { g_dac_bits.store(i() == 16 ? 16 : 12); }
+    else if (!std::strcmp(key, "clock_src_idx")){ if (g_clock_src_item) g_clock_src_item->set_selected_index(i()); }
+    else if (!std::strcmp(key, "bpm"))          { if (g_bpm_item) g_bpm_item->set_value(i()); }
+    else if (!std::strcmp(key, "active_voice")) { loaded_active = i(); }
     else if (!std::strcmp(key, "audition_enabled")) { g_audition_enabled.store(i() != 0); }
     else if (!std::strcmp(key, "audition_volume"))      { g_audition_volume.store(fl()); }
     else if (!std::strcmp(key, "audition_pitch_semis")) { g_audition_pitch_semis.store(fl()); }
@@ -1239,36 +1282,32 @@ static void LoadStateLocked() {
     else if (!std::strcmp(key, "show_quicknav"))   { g_show_quicknav  = (i() != 0); }
     else if (!std::strcmp(key, "show_params"))     { g_show_params    = (i() != 0); }
     else if (!std::strcmp(key, "show_sim"))        { g_show_sim       = (i() != 0); }
-    else if (!std::strcmp(key, "show_inspector")) { g_show_inspector = (i() != 0); }
-    else if (!std::strcmp(key, "playback_layout"))  {
-      // We don't have a public setter; cycle the layout until it matches
+    else if (!std::strcmp(key, "show_inspector"))  { g_show_inspector = (i() != 0); }
+    else if (!std::strcmp(key, "playback_layout")) {
+      // No public setter; cycle the layout until it matches.
       const int target = i();
-      for (int n = 0; n < 8 && static_cast<int>(g_playback_view.layout()) != target; ++n) {
+      for (int n = 0; n < 8 &&
+           static_cast<int>(g_playback_view.layout()) != target; ++n) {
         g_playback_view.CycleLayout();
       }
     }
-    else if (!std::strcmp(key, "cv_sequence")) {
-      int n = 0;
-      for (char* tok = std::strtok(val, ","); tok && n < seq::kMaxSteps;
-           tok = std::strtok(nullptr, ",")) {
-        cv_buf[n++] = static_cast<uint16_t>(std::atoi(tok));
-      }
-      if (n == seq::kMaxSteps) have_cv = true;
-    }
-    else if (!std::strcmp(key, "trigger_sequence")) {
-      int n = 0;
-      for (char* tok = std::strtok(val, ","); tok && n < seq::kMaxSteps;
-           tok = std::strtok(nullptr, ",")) {
-        tr_buf[n++] = static_cast<uint8_t>(std::atoi(tok) != 0);
-      }
-      if (n == seq::kMaxSteps) have_tr = true;
-    }
   }
   std::fclose(f);
-  if (have_cv || have_tr) {
-    g_sequencer.voice(0).SetSequences(have_cv ? cv_buf : nullptr,
-                                      have_tr ? tr_buf : nullptr);
+
+  // Push every voice's restored params + sequences into the engine,
+  // then point the menu at the saved active voice.
+  for (int v = 0; v < seq::Sequencer::kVoiceCount; ++v) {
+    g_sequencer.voice(v).SetParams(g_vparams[v]);
+    if (have_cv[v] || have_tr[v]) {
+      g_sequencer.voice(v).SetSequences(have_cv[v] ? cv_buf[v] : nullptr,
+                                        have_tr[v] ? tr_buf[v] : nullptr);
+    }
   }
+  if (loaded_active < 0 || loaded_active >= seq::Sequencer::kVoiceCount)
+    loaded_active = 0;
+  g_active_voice.store(loaded_active);
+  if (g_voice_item) g_voice_item->set_selected_index(loaded_active);
+  LoadMenuItemsFromActiveVoice();
 }
 
 // ============================================================
