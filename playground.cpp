@@ -602,25 +602,27 @@ class PlaybackView : public seq::View {
       cy = kGridTop + row * kCellH;
     };
 
-    // Trail: draw dotted outlines for previously-played steps (skipping
-    // index 0 which IS the current step). Pattern thickens for the most
-    // recent. Mostly visible in Pendulum/Random; in Forward it just
-    // reads as a "where we came from" tail behind the playhead.
-    for (int t = 1; t < kTrailLen; ++t) {
+    // Trail: mark recently-played steps with small corner ticks. The
+    // old full dotted-outline treatment got visually noisy with three
+    // stacked ghosts, so this is lighter — corner ticks only, and just
+    // the two most recent steps. Mostly visible in Pendulum/Random; in
+    // Forward it reads as a short "where we came from" tail.
+    for (int t = 1; t < kTrailLen && t <= 2; ++t) {
       const int idx = trail_[t];
       if (idx < 0 || idx >= steps) continue;
       if (idx == step) continue;   // don't ghost under the playhead
       int x, y;
       cell_xy(idx, x, y);
-      // Dotted outline — step every (t+1) px so older trails are sparser.
-      const int stride = 1 + t;
-      for (int dx = 0; dx < kCellW; dx += stride) {
-        oled.Px(x + dx, y, true);
-        oled.Px(x + dx, y + kCellH - 1, true);
-      }
-      for (int dy = 0; dy < kCellH; dy += stride) {
-        oled.Px(x, y + dy, true);
-        oled.Px(x + kCellW - 1, y + dy, true);
+      const int leg = (t == 1) ? 3 : 2;   // older ghost = shorter ticks
+      for (int k = 0; k < leg; ++k) {
+        oled.Px(x + k,              y,                  true);
+        oled.Px(x,                  y + k,              true);
+        oled.Px(x + kCellW - 1 - k, y,                  true);
+        oled.Px(x + kCellW - 1,     y + k,              true);
+        oled.Px(x + k,              y + kCellH - 1,     true);
+        oled.Px(x,                  y + kCellH - 1 - k, true);
+        oled.Px(x + kCellW - 1 - k, y + kCellH - 1,     true);
+        oled.Px(x + kCellW - 1,     y + kCellH - 1 - k, true);
       }
     }
 
@@ -815,6 +817,15 @@ class PlaybackView : public seq::View {
       }
       prev_x = x; prev_y = y;
     }
+    // While the rolling buffer is still filling, the contour only
+    // reaches partway across — bridge the empty left span with a dotted
+    // mid-height guide so the axis labels stay connected to the data
+    // instead of floating over blank space.
+    if (scope_filled_ < kScopeLen) {
+      const int left_x = 127 - (scope_filled_ - 1) * x_step;
+      const int mid_y  = (kTop + kBot) / 2;
+      for (int x = 0; x < left_x; x += 3) oled.Px(x, mid_y, true);
+    }
     // Newest-sample marker on the right rail.
     oled.Line(127, kTop, 127, kBot);
     // Min/max labels on the left margin.
@@ -878,8 +889,11 @@ class PlaybackView : public seq::View {
     const int  step  = g_disp_step.load();
     if (steps <= 0) return;
     constexpr int kTop  = 14;
-    constexpr int kBot  = 50;
-    constexpr int kTrigY = 53;
+    // kBot/kTrigY pulled up so the trig row sits in a clear band with a
+    // 2 px gap above (the CV bars) and below (the pitch-range label) —
+    // the label used to butt straight against the trig markers.
+    constexpr int kBot  = 48;
+    constexpr int kTrigY = 51;
     constexpr int kH    = kBot - kTop;
     // Find pitch range.
     uint16_t lo = 4095, hi = 0;

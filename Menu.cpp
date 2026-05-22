@@ -64,6 +64,13 @@ static const RowIcon& IconForKind(MenuItemKind k) {
   }
   return kIconForward;
 }
+
+// Filled title bar with inverted text — gives menu and edit-view headers
+// a solid presence instead of a flat hollow outline rect.
+static void DrawTitleBar(FakeOled& oled, const char* title) {
+  oled.FillRect(0, 0, 128, 13, true);
+  oled.Text(2, 3, title, false);
+}
 }  // namespace
 
 // ============================================================
@@ -200,8 +207,7 @@ void MenuListView::OnPress() {
 
 void MenuListView::Draw(FakeOled& oled) const {
   oled.Clear();
-  oled.Text(2, 4, title_);
-  oled.Rect(0, 0, 128, 15);
+  DrawTitleBar(oled, title_);
 
   const int visible = count_ - menu_start_idx_;
   const int rows    = (visible < total_lines_) ? visible : total_lines_;
@@ -308,8 +314,7 @@ void ConfirmView::OnPress() {
 
 void ConfirmView::Draw(FakeOled& oled) const {
   oled.Clear();
-  oled.Text(2, 4, "Confirm");
-  oled.Rect(0, 0, 128, 15);
+  DrawTitleBar(oled, "Confirm");
 
   // Prompt centred just below the title bar
   const int prompt_w = static_cast<int>(std::strlen(prompt_)) * 6;
@@ -421,8 +426,7 @@ void GridSelectEditView::OnPress() {
 
 void GridSelectEditView::Draw(FakeOled& oled) const {
   oled.Clear();
-  oled.Text(2, 4, item_->name());
-  oled.Rect(0, 0, 128, 15);
+  DrawTitleBar(oled, item_->name());
 
   const int cols  = (item_->cols() < 1) ? 1 : item_->cols();
   const int count = item_->option_count();
@@ -460,15 +464,12 @@ void GridSelectEditView::Draw(FakeOled& oled) const {
     const int   ty  = y + (h - 8) / 2;
     oled.Text(tx, ty, lbl, !draft);
 
-    // Mark the previously-committed option with a small dot in the
-    // top-left corner so the user remembers what was set before.
-    if (was && !draft) {
-      oled.Px(x + 2, y + 2, true);
-    }
-    if (was && draft) {
-      // On inverted background, draw the marker as an off pixel so it
-      // still reads.
-      oled.Px(x + 2, y + 2, false);
+    // Mark the previously-committed option with a small 4x4 outline
+    // ring in the top-left corner — a lone pixel read as a dead/stuck
+    // pixel rather than an intentional marker. On the inverted (draft)
+    // cell the ring is drawn in "off" pixels so it still reads.
+    if (was) {
+      oled.Rect(x + 2, y + 2, 4, 4, !draft);
     }
   }
 }
@@ -491,8 +492,7 @@ void NumericalEditView::OnPress() {
 void NumericalEditView::Draw(FakeOled& oled) const {
   // Big value + horizontal bar (carried from v0.2's redesign).
   oled.Clear();
-  oled.Text(2, 4, item_->name());
-  oled.Rect(0, 0, 128, 15);
+  DrawTitleBar(oled, item_->name());
 
   char val_str[12];
   std::snprintf(val_str, sizeof(val_str), "%d", draft_);
@@ -514,6 +514,18 @@ void NumericalEditView::Draw(FakeOled& oled) const {
     oled.FillRect(kBarX + 1, kBarY + 1, fill, kBarH - 2);
   }
 
+  // Previous (committed) value — drawn as a tick mark on the bar so the
+  // delta from the draft reads visually. Notches sit just above and
+  // below the bar, clear of the fill, so the tick stays visible whether
+  // or not the draft has moved past it.
+  const int old_val = item_->value();
+  if (span > 0) {
+    const int tick = kBarX + 1 +
+        ((old_val - item_->min_val()) * (kBarW - 2)) / span;
+    oled.FillRect(tick, kBarY - 3, 1, 2, true);
+    oled.FillRect(tick, kBarY + kBarH + 1, 1, 2, true);
+  }
+
   char min_lbl[8], max_lbl[8];
   std::snprintf(min_lbl, sizeof(min_lbl), "%d", item_->min_val());
   std::snprintf(max_lbl, sizeof(max_lbl), "%d", item_->max_val());
@@ -521,9 +533,14 @@ void NumericalEditView::Draw(FakeOled& oled) const {
   const int max_w = static_cast<int>(std::strlen(max_lbl)) * 6;
   oled.Text(kBarX + kBarW - max_w, 48, max_lbl);
 
-  char old_lbl[16];
-  std::snprintf(old_lbl, sizeof(old_lbl), "OLD %d", item_->value());
-  oled.Text(0, 56, old_lbl);
+  // "OLD n" only when the draft actually differs from the committed
+  // value — otherwise it's redundant. Centred below the min/max row.
+  if (old_val != draft_) {
+    char old_lbl[16];
+    std::snprintf(old_lbl, sizeof(old_lbl), "OLD %d", old_val);
+    const int ow = static_cast<int>(std::strlen(old_lbl)) * 6;
+    oled.Text((128 - ow) / 2, 56, old_lbl);
+  }
 }
 
 // ============================================================
@@ -638,8 +655,7 @@ void StepLockEditView::OnPress() {
 
 void StepLockEditView::Draw(FakeOled& oled) const {
   oled.Clear();
-  oled.Text(2, 4, item_->name());
-  oled.Rect(0, 0, 128, 15);
+  DrawTitleBar(oled, item_->name());
 
   // 8x2 grid of step cells. Locked = filled; cursor = halo outline.
   constexpr int kCellW = 16, kCellH = 23, kGridTop = 18;
