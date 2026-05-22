@@ -218,6 +218,12 @@ seq::MenuListView         g_rhythm_menu;
 seq::MenuListView         g_actions_menu;
 seq::MenuListView         g_settings_menu;
 
+// Category-menu title strings — rebuilt with the active voice so the
+// menu header always shows which voice you're editing (even when the
+// "Voice" selector row has scrolled off). SetTitle stores the pointer,
+// so rewriting these buffers in place updates the header live.
+char g_menu_title[5][24] = {};
+
 seq::SingleSelectItem*    g_scale_item        = nullptr;
 seq::NumericalItem*       g_cv_prob_item      = nullptr;
 seq::NumericalItem*       g_trig_prob_item    = nullptr;
@@ -250,6 +256,12 @@ seq::GridSelectItem*      g_voice_item        = nullptr;  // #45 active voice 1-
 
 // Stateless — one shared instance for every submenu's "< Back" row.
 seq::BackItem             g_back_item;
+
+// Section dividers shared across the category menus — "GLOBAL" for
+// module-wide params, "VOICE" for per-voice ones. The voice number
+// isn't repeated here — the "Voice" selector row just above owns it.
+seq::SectionHeaderItem    g_global_header{"GLOBAL"};
+seq::SectionHeaderItem    g_voice_header{"VOICE"};
 
 // Item arrays per menu (must outlive the MenuListViews).
 std::vector<seq::MenuItem*> g_clock_items;
@@ -1464,7 +1476,21 @@ static seq::View* MainView() { return &g_main_view; }
 // params. Called after the active-voice selector changes so the menu
 // reflects the voice just switched to. Item setters don't fire the
 // commit callback, so this doesn't recurse into OnMenuCommit.
+// Rebuild the category-menu header strings so each shows the active
+// voice, e.g. "Main > Clock      V2".
+static void UpdateMenuTitles() {
+  static const char* kBase[5] = {
+    "Main > Clock", "Main > Pitch", "Main > Rhythm",
+    "Main > Actions", "Main > Settings",
+  };
+  const int v = g_active_voice.load() + 1;
+  for (int m = 0; m < 5; ++m)
+    std::snprintf(g_menu_title[m], sizeof(g_menu_title[m]),
+                  "%-17s V%d", kBase[m], v);
+}
+
 static void LoadMenuItemsFromActiveVoice() {
+  UpdateMenuTitles();
   const seq::VoiceParams& vp = g_vparams[g_active_voice.load()];
   g_cv_prob_item    ->set_value(vp.cv_change_pct);
   g_trig_prob_item  ->set_value(vp.trig_change_pct);
@@ -1652,34 +1678,44 @@ static void BuildMenu() {
   // Menus grouped by domain: Clock = playhead structure & speed,
   // Pitch = what note plays (incl. its randomization), Rhythm = when /
   // whether / how-long a trigger fires (incl. its randomization).
-  // g_voice_item (the active-voice selector) sits right after Back in
-  // every category, so the user can re-target the per-voice items from
-  // wherever they are.
+  // Back + the active-voice selector sit at the top of every category;
+  // then a GLOBAL section (module-wide params) and a VOICE section
+  // (per-voice params) divided by SectionHeaderItem rows, so it's
+  // always clear which params re-target when the voice is switched.
   g_clock_items = {
-    &g_back_item, g_voice_item, g_clock_src_item, g_bpm_item, g_steps_item,
-    g_step_rate_item, g_step_dir_item, g_dig_in_item,
+    &g_back_item, g_voice_item,
+    &g_global_header, g_clock_src_item, g_bpm_item, g_dig_in_item,
+    &g_voice_header,  g_steps_item, g_step_rate_item, g_step_dir_item,
   };
   g_pitch_items = {
-    &g_back_item, g_voice_item, g_scale_item, g_octaves_item, g_start_note_item,
-    g_glide_item, g_cv_prob_item, g_cv_reach_item, g_cv_lock_item,
+    &g_back_item, g_voice_item,
+    &g_global_header, g_scale_item, g_octaves_item, g_start_note_item,
+    &g_voice_header,  g_glide_item, g_cv_prob_item, g_cv_reach_item,
+    g_cv_lock_item,
   };
   g_rhythm_items = {
-    &g_back_item, g_voice_item, g_euclid_item, g_euclid_rot_item, g_swing_item,
+    &g_back_item, g_voice_item,
+    &g_global_header, g_swing_item,
+    &g_voice_header,  g_euclid_item, g_euclid_rot_item,
     g_trig_prob_item, g_trig_length_item, g_trig_lock_item,
   };
   g_actions_items = {
-    &g_back_item, g_voice_item, g_clear_cv_item, g_clear_trig_item,
+    &g_back_item, g_voice_item,
+    &g_voice_header, g_clear_cv_item, g_clear_trig_item,
     g_rotate_fwd_item, g_rotate_back_item,
   };
   g_settings_items = {
-    &g_back_item, g_voice_item, g_font_item, g_cv_source_item,
+    &g_back_item, g_voice_item,
+    &g_global_header, g_font_item,
+    &g_voice_header,  g_cv_source_item,
   };
   // Breadcrumb titles so the user knows where they are in the hierarchy.
-  g_clock_menu   .SetTitle("Main > Clock");
-  g_pitch_menu   .SetTitle("Main > Pitch");
-  g_rhythm_menu  .SetTitle("Main > Rhythm");
-  g_actions_menu .SetTitle("Main > Actions");
-  g_settings_menu.SetTitle("Main > Settings");
+  UpdateMenuTitles();
+  g_clock_menu   .SetTitle(g_menu_title[0]);
+  g_pitch_menu   .SetTitle(g_menu_title[1]);
+  g_rhythm_menu  .SetTitle(g_menu_title[2]);
+  g_actions_menu .SetTitle(g_menu_title[3]);
+  g_settings_menu.SetTitle(g_menu_title[4]);
   g_clock_menu   .SetItems(g_clock_items.data(),    static_cast<int>(g_clock_items.size()));
   g_pitch_menu   .SetItems(g_pitch_items.data(),    static_cast<int>(g_pitch_items.size()));
   g_rhythm_menu   .SetItems(g_rhythm_items.data(),    static_cast<int>(g_rhythm_items.size()));
@@ -1986,8 +2022,9 @@ static void RenderInspectorWindow() {
     ImVec2 bnr_p1(bnr_p0.x + ImGui::GetContentRegionAvail().x, bnr_p0.y + 36);
     dl->AddRectFilled(bnr_p0, bnr_p1, bg, 4.0f);
     dl->AddRect      (bnr_p0, bnr_p1, accent, 4.0f, 0, 1.5f);
-    char status[40];
-    std::snprintf(status, sizeof(status), "%s   STEP %02d/%02d   %-4s   %s",
+    char status[48];
+    std::snprintf(status, sizeof(status), "V%d  %s   STEP %02d/%02d   %-4s   %s",
+                  g_active_voice.load() + 1,
                   run ? "PLAY" : "STOP",
                   step + 1, steps, note,
                   trig ? "TRIG" : "    ");
@@ -2150,16 +2187,22 @@ static void DoCyclePlaybackLayout() {
   g_playback_view.CycleLayout();
 }
 
-// Cycle the active voice V1 -> V2 -> V3 -> V4 -> V1. Re-targets the
-// per-voice menu items and flashes a "VOICE n" overlay. Bound to the
-// Tab key and a Hardware-window button.
-static void DoCycleVoice() {
+// Switch the active voice. Re-targets the per-voice menu items and
+// flashes a "VOICE n" overlay.
+static void DoSetVoice(int v) {
+  if (v < 0 || v >= seq::Sequencer::kVoiceCount) return;
   std::lock_guard<std::mutex> lk(g_mutex);
-  const int v = (g_active_voice.load() + 1) % seq::Sequencer::kVoiceCount;
+  if (v == g_active_voice.load()) return;
   g_active_voice.store(v);
   if (g_voice_item) g_voice_item->set_selected_index(v);
   LoadMenuItemsFromActiveVoice();
   g_voice_flash_until_ms.store(NowMs() + 900);
+}
+
+// Cycle the active voice V1 -> V2 -> V3 -> V4 -> V1. Bound to the Tab
+// key and a Hardware-window button.
+static void DoCycleVoice() {
+  DoSetVoice((g_active_voice.load() + 1) % seq::Sequencer::kVoiceCount);
 }
 
 // Transport toggle — flips engine "Play" param via the menu item, which
@@ -2325,6 +2368,19 @@ static void RenderParamsWindow() {
   }
   ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f),
                      "Direct sliders — syncs both ways with the OLED menu.");
+
+  // Active-voice selector — the per-voice sliders below edit this voice.
+  ImGui::TextUnformatted("Voice:");
+  for (int v = 0; v < seq::Sequencer::kVoiceCount; ++v) {
+    ImGui::SameLine();
+    const bool is_active = (v == g_active_voice.load());
+    if (is_active)
+      ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.45f, 0.70f, 1.0f));
+    char lbl[12];
+    std::snprintf(lbl, sizeof(lbl), "V%d##pv", v + 1);
+    if (ImGui::Button(lbl, ImVec2(48, 0))) DoSetVoice(v);
+    if (is_active) ImGui::PopStyleColor();
+  }
   ImGui::Separator();
 
   ImGui::SeparatorText("Clock");

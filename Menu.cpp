@@ -61,6 +61,7 @@ static const RowIcon& IconForKind(MenuItemKind k) {
     case MenuItemKind::SingleSelect: return kIconSelect;
     case MenuItemKind::GridSelect:   return kIconSelect;
     case MenuItemKind::Action:       return kIconAction;
+    case MenuItemKind::Header:       return kIconForward;  // never drawn
   }
   return kIconForward;
 }
@@ -173,16 +174,37 @@ void MenuListView::SetItems(MenuItem* const* items, int count) {
 }
 
 void MenuListView::OnRotate(int delta) {
-  highlighted_ += delta;
-  if (highlighted_ < 0)              highlighted_ = 0;
-  if (highlighted_ >= count_)        highlighted_ = count_ - 1;
-  if (highlighted_ > menu_start_idx_ + (total_lines_ - 1)) ++menu_start_idx_;
-  if (highlighted_ < menu_start_idx_)                      --menu_start_idx_;
+  if (!items_ || count_ <= 0) return;
+  // Move the cursor `delta` selectable rows, stepping over any
+  // SectionHeaderItem (non-selectable dividers).
+  const int dir       = (delta < 0) ? -1 : 1;
+  int       remaining = (delta < 0) ? -delta : delta;
+  int       pos       = highlighted_;
+  while (remaining > 0) {
+    int next = pos + dir;
+    while (next >= 0 && next < count_ &&
+           items_[next]->kind() == MenuItemKind::Header) {
+      next += dir;
+    }
+    if (next < 0 || next >= count_) break;   // hit a list end
+    pos = next;
+    --remaining;
+  }
+  highlighted_ = pos;
+  // Scroll the window so the cursor stays visible (clamp directly —
+  // a header skip can move the cursor by more than one index).
+  if (highlighted_ > menu_start_idx_ + (total_lines_ - 1))
+    menu_start_idx_ = highlighted_ - (total_lines_ - 1);
+  if (highlighted_ < menu_start_idx_) menu_start_idx_ = highlighted_;
   if (menu_start_idx_ < 0) menu_start_idx_ = 0;
 }
 
 void MenuListView::JumpTo(int index) {
   if (!items_ || index < 0 || index >= count_) return;
+  // A header isn't selectable — nudge forward to the next real row.
+  while (index < count_ && items_[index]->kind() == MenuItemKind::Header)
+    ++index;
+  if (index >= count_) return;
   highlighted_ = index;
   if (highlighted_ > menu_start_idx_ + (total_lines_ - 1))
     menu_start_idx_ = highlighted_ - (total_lines_ - 1);
@@ -214,6 +236,20 @@ void MenuListView::Draw(FakeOled& oled) const {
   for (int i = 0; i < rows; ++i) {
     const int item_index = menu_start_idx_ + i;
     const int y = (i * (kLineHeight + kSpacer)) + kPixelYShift;
+
+    // Section divider — a dashed line with the label sitting on it.
+    // Never highlighted, no type icon.
+    if (items_[item_index]->kind() == MenuItemKind::Header) {
+      char hl[24];
+      items_[item_index]->Repr(hl, sizeof(hl));
+      const int hy = y + 4;
+      for (int x = 0; x < 128; x += 3) oled.Px(x, hy, true);
+      const int hw = static_cast<int>(std::strlen(hl)) * 6;
+      oled.FillRect(6, y, hw + 4, kLineHeight, false);   // clear behind label
+      oled.Text(8, y + 1, hl, true);
+      continue;
+    }
+
     char line[24];
     items_[item_index]->Repr(line, sizeof(line));
 
@@ -677,6 +713,13 @@ void StepLockEditView::Draw(FakeOled& oled) const {
     const int nw = static_cast<int>(std::strlen(num)) * 6;
     oled.Text(x + (kCellW - nw) / 2, y + (kCellH - 8) / 2, num, !locked);
   }
+}
+
+// ============================================================
+//  SectionHeaderItem
+// ============================================================
+void SectionHeaderItem::Repr(char* out, int cap) const {
+  std::snprintf(out, cap, "%s", label_);
 }
 
 }  // namespace seq

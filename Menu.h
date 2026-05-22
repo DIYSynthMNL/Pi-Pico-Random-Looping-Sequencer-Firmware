@@ -96,6 +96,7 @@ enum class MenuItemKind : uint8_t {
   SingleSelect,   // pushes a scroll-list editor
   GridSelect,     // pushes a grid editor
   Action,         // fires a callback inline
+  Header,         // non-selectable section divider (skipped by the cursor)
 };
 
 class MenuItem {
@@ -364,6 +365,26 @@ class StepLockItem : public MenuItem {
  private:
   const char* name_;
   uint16_t    mask_ = 0;
+};
+
+// A non-selectable divider row labelling a section of the list (e.g.
+// "GLOBAL" / "VOICE 2"). MenuListView skips it when moving the cursor
+// and renders it as a dashed line + label. The label is mutable so the
+// active-voice section can re-title itself as the voice changes.
+class SectionHeaderItem : public MenuItem {
+ public:
+  explicit SectionHeaderItem(const char* label) { SetLabel(label); }
+  const char*  name() const override { return label_; }
+  MenuItemKind kind() const override { return MenuItemKind::Header; }
+  void  Repr(char* out, int cap) const override;
+  View* OnPressInList(ViewStack&, MenuListView&) override { return nullptr; }
+  void  SetLabel(const char* label) {
+    int n = 0;
+    if (label) for (; label[n] && n < 15; ++n) label_[n] = label[n];
+    label_[n] = 0;
+  }
+ private:
+  char label_[16] = {0};
 };
 
 // ============================================================
