@@ -116,6 +116,11 @@ class Voice {
   void ClearCv(const uint16_t* scale, int scale_length);
   void ClearTriggers();
 
+  // Rotate the live pattern (CV + trigger) by one step within the
+  // active number_of_steps window. dir >= 0 shifts each step's data
+  // later (step i → i+1, last wraps to 0); dir < 0 shifts earlier.
+  void RotatePattern(int dir);
+
   // Bulk-load both per-step arrays. Used by the sim's persistence
   // layer to restore the live mutated state after restart. `cv` and
   // `trig` must each point to kMaxSteps entries. Pass nullptr to skip

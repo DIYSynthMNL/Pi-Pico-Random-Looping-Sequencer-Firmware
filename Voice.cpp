@@ -50,6 +50,36 @@ void Voice::ClearTriggers() {
   last_euclid_pulses_ = -1;
 }
 
+void Voice::RotatePattern(int dir) {
+  int steps = params_.number_of_steps;
+  if (steps < kMinSteps) steps = kMinSteps;
+  if (steps > kMaxSteps) steps = kMaxSteps;
+  if (steps < 2) return;
+
+  if (dir >= 0) {
+    const uint16_t cv = cv_sequence_[steps - 1];
+    const uint8_t  tr = trigger_sequence_[steps - 1];
+    for (int i = steps - 1; i > 0; --i) {
+      cv_sequence_[i]      = cv_sequence_[i - 1];
+      trigger_sequence_[i] = trigger_sequence_[i - 1];
+    }
+    cv_sequence_[0]      = cv;
+    trigger_sequence_[0] = tr;
+  } else {
+    const uint16_t cv = cv_sequence_[0];
+    const uint8_t  tr = trigger_sequence_[0];
+    for (int i = 0; i < steps - 1; ++i) {
+      cv_sequence_[i]      = cv_sequence_[i + 1];
+      trigger_sequence_[i] = trigger_sequence_[i + 1];
+    }
+    cv_sequence_[steps - 1]      = cv;
+    trigger_sequence_[steps - 1] = tr;
+  }
+  // If Euclidean owns the triggers, force it to reassert so the rotate
+  // doesn't fight a stale generated pattern.
+  last_euclid_pulses_ = -1;
+}
+
 void Voice::SetSequences(const uint16_t* cv, const uint8_t* trig) {
   if (cv) {
     for (int i = 0; i < kMaxSteps; ++i) cv_sequence_[i] = cv[i];

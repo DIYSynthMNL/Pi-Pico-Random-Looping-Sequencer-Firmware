@@ -194,6 +194,8 @@ seq::StepLockItem*        g_trig_lock_item    = nullptr;  // #40 per-step trig l
 seq::GridSelectItem*      g_step_rate_item    = nullptr;
 seq::ActionItem*          g_clear_cv_item     = nullptr;  // audit 2a
 seq::ActionItem*          g_clear_trig_item   = nullptr;  // audit 2a
+seq::ActionItem*          g_rotate_fwd_item   = nullptr;  // #44 pattern rotate
+seq::ActionItem*          g_rotate_back_item  = nullptr;  // #44 pattern rotate
 seq::ToggleItem*          g_run_item          = nullptr;  // audit 2f
 seq::GridSelectItem*      g_cv_source_item    = nullptr;
 seq::GridSelectItem*      g_dig_in_item       = nullptr;  // audit 2e
@@ -290,6 +292,12 @@ static void ActionClearCv(void* /*user*/) {
 }
 static void ActionClearTriggers(void* /*user*/) {
   g_sequencer.voice(0).ClearTriggers();
+}
+static void ActionRotateFwd(void* /*user*/) {
+  g_sequencer.voice(0).RotatePattern(+1);
+}
+static void ActionRotateBack(void* /*user*/) {
+  g_sequencer.voice(0).RotatePattern(-1);
 }
 
 // ============================================================
@@ -1386,6 +1394,11 @@ static void BuildMenu() {
   g_clear_trig_item   = new seq::ActionItem(
       "Clear Trig", &ActionClearTriggers, nullptr,
       /*confirm=*/true, "Clear all trigs?");
+  // Rotate is trivially reversible (rotate back) — no confirm needed.
+  g_rotate_fwd_item   = new seq::ActionItem(
+      "Rotate Fwd",  &ActionRotateFwd,  nullptr);
+  g_rotate_back_item  = new seq::ActionItem(
+      "Rotate Back", &ActionRotateBack, nullptr);
   g_cv_source_item    = new seq::GridSelectItem(
       "CV Source", kCvSourceNames, kCvSourceCount, 0,
       /*cols=*/3);
@@ -1429,6 +1442,7 @@ static void BuildMenu() {
   };
   g_actions_items = {
     &g_back_item, g_clear_cv_item, g_clear_trig_item,
+    g_rotate_fwd_item, g_rotate_back_item,
   };
   g_settings_items = {
     &g_back_item, g_font_item, g_cv_source_item,
@@ -2113,6 +2127,15 @@ static void RenderParamsWindow() {
     ActionClearTriggers(nullptr);
   }
   ImGui::PopStyleColor(3);
+  if (ImGui::Button("Rotate Back", ImVec2(140, 0))) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    ActionRotateBack(nullptr);
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("Rotate Fwd", ImVec2(140, 0))) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    ActionRotateFwd(nullptr);
+  }
 
   if (changed) {
     std::lock_guard<std::mutex> lk(g_mutex);
@@ -2518,6 +2541,7 @@ int main() {
   delete g_steps_item;       delete g_octaves_item;
   delete g_start_note_item;  delete g_step_rate_item;
   delete g_clear_cv_item;    delete g_clear_trig_item;
+  delete g_rotate_fwd_item;  delete g_rotate_back_item;
   delete g_run_item;         delete g_cv_source_item;
   delete g_dig_in_item;      delete g_step_dir_item;
   delete g_font_item;        delete g_glide_item;
