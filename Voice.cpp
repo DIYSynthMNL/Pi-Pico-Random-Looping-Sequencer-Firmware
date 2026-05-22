@@ -24,6 +24,7 @@ void Voice::Init(const uint16_t* scale, int scale_length) {
   glide_ms_left_       = 0;
   glide_last_ms_       = 0;
   glide_ms_total_      = 0;
+  last_advance_ms_     = 0;
   last_test_scale_ptr_ = nullptr;
   last_test_scale_len_ = 0;
   last_euclid_pulses_  = -1;
@@ -191,6 +192,8 @@ bool Voice::Advance(uint32_t now_ms, uint32_t gate_ms,
   if (steps < kMinSteps) steps = kMinSteps;
   if (steps > kMaxSteps) steps = kMaxSteps;
   if (next_step_ >= steps) next_step_ = 0;
+
+  last_advance_ms_ = now_ms;
 
   RebuildTestSequenceIfNeeded(scale, scale_length);
   RebuildEuclideanIfNeeded();

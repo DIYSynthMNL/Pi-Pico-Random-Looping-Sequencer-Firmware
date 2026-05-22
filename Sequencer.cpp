@@ -165,16 +165,17 @@ void Sequencer::Tick(uint32_t now_ms) {
 void Sequencer::OnClockEdge(bool rising, uint32_t now_ms) {
   // Note the edge even while disabled — drives the host clock indicator.
   last_clock_edge_ms_ = now_ms;
-  if (!params_.enabled) return;
 
   if (rising && !step_changed_on_clock_pulse_) {
     step_changed_on_clock_pulse_ = true;
 
-    // Measure period (rising-to-rising). On the very first rising edge
-    // we don't have a previous to subtract from, so keep the default.
-    // Sub-edge scheduling waits for has_measured_period_ — only true
-    // after the *second* rising edge — so we don't fire bogus sub-edges
-    // using the kDefaultClockMs guess on the first edge.
+    // Measure period (rising-to-rising). This runs regardless of the
+    // transport state: a clock that has been ticking for a few pulses
+    // before the user presses play is then already fully measured, so
+    // the first step fires in time — with the right trig length and
+    // multiplier sub-edges — instead of spending two edges re-learning
+    // the tempo from scratch. On the very first rising edge we have no
+    // previous edge to subtract from, so keep the default.
     if (have_clock_period_) {
       const uint32_t p = now_ms - last_rising_ms_;
       if (p > 0) {
@@ -185,38 +186,43 @@ void Sequencer::OnClockEdge(bool rising, uint32_t now_ms) {
     have_clock_period_ = true;
     last_rising_ms_    = now_ms;
 
-    // Each voice advances when its accepted-edge counter is divisible
-    // by its clock_divider. Counter wraps naturally on overflow. When
-    // multiplier > 1 the voice fires immediately on this edge and
-    // schedules (mult-1) additional sub-edges spaced evenly across the
-    // measured *period* (rising-to-rising) — NOT across the gate width.
-    for (int i = 0; i < kVoiceCount; ++i) {
-      int div  = voices_[i].clock_divider();
-      int mult = voices_[i].clock_multiplier();
-      if (div  < 1) div  = 1;
-      if (mult < 1) mult = 1;
+    // Step advancing is gated on the transport — period measurement
+    // above is not. Each voice advances when its accepted-edge counter
+    // is divisible by its clock_divider. Counter wraps naturally on
+    // overflow. When multiplier > 1 the voice fires immediately on this
+    // edge and schedules (mult-1) additional sub-edges spaced evenly
+    // across the measured *period* (rising-to-rising).
+    if (params_.enabled) {
+      for (int i = 0; i < kVoiceCount; ++i) {
+        int div  = voices_[i].clock_divider();
+        int mult = voices_[i].clock_multiplier();
+        if (div  < 1) div  = 1;
+        if (mult < 1) mult = 1;
 
-      const uint32_t sub_interval =
-          clock_period_ms_ / static_cast<uint32_t>(mult);
-      // Voice's effective step period: shared period × divider / multiplier.
-      // This becomes the basis for trig length in Voice::Advance.
-      const uint32_t voice_period =
-          (clock_period_ms_ * static_cast<uint32_t>(div))
-          / static_cast<uint32_t>(mult);
+        const uint32_t sub_interval =
+            clock_period_ms_ / static_cast<uint32_t>(mult);
+        // Voice's effective step period: shared period × divider /
+        // multiplier. This becomes the basis for trig length in
+        // Voice::Advance.
+        const uint32_t voice_period =
+            (clock_period_ms_ * static_cast<uint32_t>(div))
+            / static_cast<uint32_t>(mult);
 
-      if (divider_count_[i] % static_cast<uint32_t>(div) == 0) {
-        RequestAdvance(i, now_ms, voice_period);
-      }
-      ++divider_count_[i];
+        if (divider_count_[i] % static_cast<uint32_t>(div) == 0) {
+          RequestAdvance(i, now_ms, voice_period);
+        }
+        ++divider_count_[i];
 
-      // (Re-)set the sub-edge schedule for this period. Skip when we
-      // don't yet have a measured period (first edge after Init/Reset).
-      if (mult > 1 && has_measured_period_) {
-        sub_edges_remaining_[i]  = mult - 1;
-        sub_edge_interval_ms_[i] = sub_interval;
-        next_sub_edge_ms_[i]     = now_ms + sub_interval;
-      } else {
-        sub_edges_remaining_[i]  = 0;
+        // (Re-)set the sub-edge schedule for this period. Skip when we
+        // don't yet have a measured period (first edge after Init/Reset
+        // with a cold clock).
+        if (mult > 1 && has_measured_period_) {
+          sub_edges_remaining_[i]  = mult - 1;
+          sub_edge_interval_ms_[i] = sub_interval;
+          next_sub_edge_ms_[i]     = now_ms + sub_interval;
+        } else {
+          sub_edges_remaining_[i]  = 0;
+        }
       }
     }
   }

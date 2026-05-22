@@ -179,6 +179,10 @@ class Voice {
   bool      trig_active()      const { return trigger_active_; }
   // Glide duration of the most recent step, in ms (0 = glide off).
   uint32_t  glide_ms_total()   const { return glide_ms_total_; }
+  // Host-ms timestamp of the most recent Advance() — i.e. when the last
+  // step fired. 0 until the first step. Lets the host show a "waiting
+  // for the first clock edge" state after the transport starts.
+  uint32_t  last_advance_ms()  const { return last_advance_ms_; }
   int       clock_divider()    const { return params_.clock_divider; }
   int       clock_multiplier() const { return params_.clock_multiplier; }
   const uint16_t* cv_sequence()      const { return cv_sequence_; }
@@ -228,6 +232,7 @@ class Voice {
   uint32_t glide_ms_left_         = 0;
   uint32_t glide_last_ms_         = 0;
   uint32_t glide_ms_total_        = 0;   // glide duration set at last Advance
+  uint32_t last_advance_ms_       = 0;   // host-ms timestamp of last Advance
 
   std::mt19937 rng_{std::random_device{}()};
 

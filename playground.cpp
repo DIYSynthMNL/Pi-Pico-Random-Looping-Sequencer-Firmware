@@ -76,6 +76,13 @@ std::atomic<bool>      g_disp_trig{false};
 std::atomic<uint32_t>  g_glide_ms{0};     // glide duration of the current step
 std::atomic<uint32_t>  g_clock_edge_ms{0};// last clock-edge time — pulse blink
 
+// "Armed" — transport is enabled but no step has fired yet, i.e. the
+// engine is waiting for the first clock edge. Set when the transport
+// flips on, cleared once a step advances. Drives the playback view's
+// "waiting for clock" overlay.
+std::atomic<bool>      g_armed{false};
+std::atomic<uint32_t>  g_arm_ms{0};       // host-ms when the transport armed
+
 // Simulated DAC resolution — 12 (hardware-native) or 16 (sim-only, for
 // A/B-ing glide smoothness). The audition callback quantizes its
 // per-sample glide to this grid.
@@ -993,12 +1000,27 @@ class PlaybackView : public seq::View {
     oled.Text(cx - w / 2, cy - 3, c);
   }
 
-  // ---- Idle overlay — soft "paused" hint when not running ----
-  // No-op now. Previous revisions painted a breathing pause glyph at
-  // x=100 in the header, which clobbered the "/" of the step counter
-  // ("01/16" lives at x=80..109). The kStop icon at the left edge
-  // already conveys "transport stopped" — no second indicator needed.
-  void DrawIdleOverlay(seq::FakeOled& /*oled*/) const {}
+  // ---- Armed overlay — "waiting for clock" hint after play ----
+  // Shown once the transport is armed (play pressed) until the first
+  // clock edge advances a step. Without it a slow clock — or no clock
+  // at all — gives no feedback that play even registered.
+  void DrawIdleOverlay(seq::FakeOled& oled) const {
+    if (!g_armed.load()) return;
+    constexpr int bx = 14, by = 18, bw = 100, bh = 28;
+    oled.FillRect(bx, by, bw, bh, true);               // white slab
+    oled.Rect(bx + 1, by + 1, bw - 2, bh - 2, false);  // black inset border
+
+    const char* l1 = "WAITING FOR";
+    const int   w1 = static_cast<int>(std::strlen(l1)) * 6;
+    oled.Text(bx + (bw - w1) / 2, by + 4, l1, false);
+
+    // "CLOCK" plus 0..3 animated dots so the prompt reads as live.
+    const int dots = (NowMs() / 350) % 4;
+    char l2[12];
+    std::snprintf(l2, sizeof(l2), "CLOCK%.*s", dots, "...");
+    const int slab = (5 + 3) * 6;   // width reserved for "CLOCK" + 3 dots
+    oled.Text(bx + (bw - slab) / 2, by + 15, l2, false);
+  }
 };
 
 PlaybackView g_playback_view;
@@ -1591,6 +1613,21 @@ static void ClockThreadMain() {
       g_clock_edge_ms.store(g_sequencer.last_clock_edge_ms());
       std::memcpy(g_disp_cv,        v.cv_sequence(),      sizeof(g_disp_cv));
       std::memcpy(g_disp_trig_grid, v.trigger_sequence(), sizeof(g_disp_trig_grid));
+
+      // Armed-state tracking: when the transport flips on, arm the
+      // "waiting for clock" overlay; clear it once the first step
+      // advances after arming (a clock edge has been received).
+      static bool s_run_prev = false;
+      const bool run_now = g_run_item && g_run_item->value();
+      if (run_now && !s_run_prev) {
+        g_arm_ms.store(now_ms);
+        g_armed.store(true);
+      }
+      if (!run_now) g_armed.store(false);
+      if (g_armed.load() && v.last_advance_ms() > g_arm_ms.load()) {
+        g_armed.store(false);
+      }
+      s_run_prev = run_now;
     }
 
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
