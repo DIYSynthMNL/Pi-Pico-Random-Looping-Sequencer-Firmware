@@ -38,6 +38,13 @@ struct SequencerParams {
   // magnitude = |swing-50|% of the step period; ±50 → half a step.
   int           swing_pct       = 50;
 
+  // Clock source. false = external — the Sequencer only advances on
+  // OnClockEdge() calls from the clock jack. true = internal — the
+  // Sequencer self-clocks at `bpm` (free-running: edges keep ticking
+  // even while transport is stopped, so the tempo stays in phase).
+  bool          clock_internal  = false;
+  int           bpm             = 120;   // internal-clock tempo, 20..300
+
   // Shared quantizer scale (host owns the buffer).
   const uint16_t* scale         = nullptr;
   int             scale_length  = 0;
@@ -56,6 +63,12 @@ class Sequencer {
   void OnClockEdge(bool rising, uint32_t now_ms);
   void OnDigitalEdge(bool rising, uint32_t now_ms);
 
+  // Tap tempo — call on each tap of a tap button. The second and later
+  // taps set the internal `bpm` from the inter-tap interval (clamped to
+  // the 20..300 musical range). Returns the resulting bpm.
+  int  Tap(uint32_t now_ms);
+  int  bpm() const { return params_.bpm; }
+
   // Voice access — host sets per-voice params and reads per-voice state.
   Voice& voice(int i) { return voices_[i]; }
   const Voice& voice(int i) const { return voices_[i]; }
@@ -65,6 +78,11 @@ class Sequencer {
   // length calculation and clock-multiplier sub-edge spacing. Floored
   // to kMinClockMsForTrig at use-time in Voice::Advance.
   uint32_t clock_period_ms() const { return clock_period_ms_; }
+
+  // Timestamp of the most recent clock edge (rising OR falling, internal
+  // or external) — updated even while transport is disabled so the host
+  // can blink a clock indicator whenever the clock is ticking.
+  uint32_t last_clock_edge_ms() const { return last_clock_edge_ms_; }
 
  private:
   Voice           voices_[kVoiceCount];
@@ -108,6 +126,18 @@ class Sequencer {
   // swing is applied uniformly: fires immediately on-beat, defers the
   // off-beat by the swing delay.
   void RequestAdvance(int i, uint32_t now_ms, uint32_t voice_period);
+
+  // Internal clock generator. Called every Tick(); when clock_internal
+  // is set it emits rising/falling edges into OnClockEdge() at the bpm
+  // tempo. Free-running — edges are produced even while the transport
+  // is disabled (OnClockEdge no-ops them) so the clock stays in phase.
+  void GenerateInternalClock(uint32_t now_ms);
+
+  bool      internal_running_      = false;   // generator initialised?
+  bool      internal_high_         = false;   // current edge phase
+  uint32_t  next_internal_edge_ms_ = 0;
+  uint32_t  tap_last_ms_           = 0;       // previous Tap() timestamp
+  uint32_t  last_clock_edge_ms_    = 0;       // for the clock-pulse indicator
 };
 
 }  // namespace seq

@@ -63,9 +63,8 @@ int                    g_scale_idx      = -1;
 int                    g_starting_note  = 12;
 int                    g_octaves        = 1;
 
-// Internal clock
-std::atomic<bool>      g_clock_running{false};
-std::atomic<int>       g_bpm{60};
+// Internal clock — the tempo + source now live in the engine
+// (SequencerParams). The host just drives the menu items below.
 std::atomic<bool>      g_manual_pulse_request{false};
 std::atomic<bool>      g_reset_request{false};
 std::atomic<bool>      g_app_quitting{false};
@@ -75,6 +74,7 @@ std::atomic<int>       g_disp_step{0};
 std::atomic<uint16_t>  g_disp_dac{0};     // step target CV (12-bit, 0..4095)
 std::atomic<bool>      g_disp_trig{false};
 std::atomic<uint32_t>  g_glide_ms{0};     // glide duration of the current step
+std::atomic<uint32_t>  g_clock_edge_ms{0};// last clock-edge time — pulse blink
 
 // Simulated DAC resolution — 12 (hardware-native) or 16 (sim-only, for
 // A/B-ing glide smoothness). The audition callback quantizes its
@@ -131,6 +131,10 @@ constexpr int          kDigInModeCount    = 4;
 // StepDirection labels — index = enum value (matches seq::StepDirection).
 constexpr const char*  kStepDirNames[]    = { "Fwd", "Rev", "Pend", "Rand" };
 constexpr int          kStepDirCount      = 4;
+
+// Clock source labels — index 0 = external, 1 = internal.
+constexpr const char*  kClockSrcNames[]   = { "Ext", "Int" };
+constexpr int          kClockSrcCount     = 2;
 
 // OLED font labels — index = seq::FontId value.
 constexpr const char*  kFontNames[]       = { "Classic", "Spleen", "X11", "ProFont" };
@@ -200,6 +204,8 @@ seq::ToggleItem*          g_run_item          = nullptr;  // audit 2f
 seq::GridSelectItem*      g_cv_source_item    = nullptr;
 seq::GridSelectItem*      g_dig_in_item       = nullptr;  // audit 2e
 seq::GridSelectItem*      g_step_dir_item     = nullptr;
+seq::GridSelectItem*      g_clock_src_item    = nullptr;  // #43 Ext/Int clock
+seq::NumericalItem*       g_bpm_item          = nullptr;  // #43 internal BPM
 seq::GridSelectItem*      g_font_item         = nullptr;  // Settings: OLED font
 
 // Stateless — one shared instance for every submenu's "< Back" row.
@@ -228,7 +234,6 @@ bool g_show_inspector  = true;
 // the BPM slider in the Sim window should flash. Written by DoTapTempo,
 // read by RenderSimWindow.
 std::atomic<uint32_t> g_tap_flash_until_ms_{0};
-std::atomic<uint32_t> g_last_tap_ms_{0};
 
 }  // namespace
 
@@ -510,6 +515,12 @@ class PlaybackView : public seq::View {
 
     // Play/Stop icon at the far left, then text.
     icons::Draw(oled, run ? icons::kPlay : icons::kStop, 1, 1);
+    // Clock-pulse halo — a brief ring around the transport icon on each
+    // clock edge (internal or external), so a running clock is visible
+    // at its actual rate. ~60 ms flash.
+    if (NowMs() - g_clock_edge_ms.load() < 60) {
+      oled.Rect(0, 0, 8, 10);
+    }
     // Note name first, with tight kerning — fixed-pitch rendering made
     // "C3" look like "C 3" because both have sparse edge columns. After
     // tight render, advance to the next 6-px slot for the rest of the
@@ -829,7 +840,8 @@ class PlaybackView : public seq::View {
     // Right column: BPM big-ish.
     {
       char bpm_buf[12];
-      std::snprintf(bpm_buf, sizeof(bpm_buf), "%d", g_bpm.load());
+      std::snprintf(bpm_buf, sizeof(bpm_buf), "%d",
+                    g_bpm_item ? g_bpm_item->value() : 120);
       const int bw = static_cast<int>(std::strlen(bpm_buf)) * 6;
       oled.Text(127 - bw, kBigY,     bpm_buf);
       oled.Text(127 - 18, kBigY + 8, "BPM");
@@ -1019,9 +1031,9 @@ static void SaveStateLocked() {
   std::fprintf(f, "trig_lock_mask=%u\n",  g_trig_lock_item  ?
                static_cast<unsigned>(g_trig_lock_item->mask()) : 0u);
   std::fprintf(f, "dac_bits=%d\n",        g_dac_bits.load());
+  std::fprintf(f, "clock_src_idx=%d\n",   g_clock_src_item  ? g_clock_src_item->selected_index() : 0);
+  std::fprintf(f, "bpm=%d\n",             g_bpm_item        ? g_bpm_item->value() : 120);
   // Sim
-  std::fprintf(f, "clock_running=%d\n",        g_clock_running.load() ? 1 : 0);
-  std::fprintf(f, "bpm=%d\n",                  g_bpm.load());
   std::fprintf(f, "audition_enabled=%d\n",     g_audition_enabled.load() ? 1 : 0);
   std::fprintf(f, "audition_volume=%f\n",      g_audition_volume.load());
   std::fprintf(f, "audition_pitch_semis=%f\n", g_audition_pitch_semis.load());
@@ -1095,8 +1107,8 @@ static void LoadStateLocked() {
     else if (!std::strcmp(key, "cv_lock_mask"))    { if (g_cv_lock_item)    g_cv_lock_item->set_mask(static_cast<uint16_t>(i())); }
     else if (!std::strcmp(key, "trig_lock_mask"))  { if (g_trig_lock_item)  g_trig_lock_item->set_mask(static_cast<uint16_t>(i())); }
     else if (!std::strcmp(key, "dac_bits"))        { g_dac_bits.store(i() == 16 ? 16 : 12); }
-    else if (!std::strcmp(key, "clock_running"))   { g_clock_running.store(i() != 0); }
-    else if (!std::strcmp(key, "bpm"))             { g_bpm.store(i()); }
+    else if (!std::strcmp(key, "clock_src_idx"))   { if (g_clock_src_item)  g_clock_src_item->set_selected_index(i()); }
+    else if (!std::strcmp(key, "bpm"))             { if (g_bpm_item)        g_bpm_item->set_value(i()); }
     else if (!std::strcmp(key, "audition_enabled")) { g_audition_enabled.store(i() != 0); }
     else if (!std::strcmp(key, "audition_volume"))      { g_audition_volume.store(fl()); }
     else if (!std::strcmp(key, "audition_pitch_semis")) { g_audition_pitch_semis.store(fl()); }
@@ -1319,6 +1331,8 @@ static void OnMenuCommit(void* /*user*/) {
   g_sparams.digital_in_mode    = static_cast<seq::DigitalInMode>(
       g_dig_in_item->selected_index());
   g_sparams.swing_pct          = g_swing_item->value();
+  g_sparams.clock_internal     = (g_clock_src_item->selected_index() == 1);
+  g_sparams.bpm                = g_bpm_item->value();
 
   // Settings: apply the chosen OLED font globally.
   if (g_font_item) {
@@ -1410,6 +1424,9 @@ static void BuildMenu() {
       "StepDir", kStepDirNames, kStepDirCount,
       static_cast<int>(seq::StepDirection::Forward),
       /*cols=*/2);
+  g_clock_src_item    = new seq::GridSelectItem(
+      "Clock Src", kClockSrcNames, kClockSrcCount, 0, /*cols=*/2);
+  g_bpm_item          = new seq::NumericalItem("BPM", 120, 20, 300, 1);
   g_euclid_item       = new seq::NumericalItem("Euclid",  0, 0,
                                                seq::kMaxSteps, 1);
   g_euclid_rot_item   = new seq::NumericalItem("EuclRot", 0, 0,
@@ -1429,8 +1446,8 @@ static void BuildMenu() {
   // Pitch = what note plays (incl. its randomization), Rhythm = when /
   // whether / how-long a trigger fires (incl. its randomization).
   g_clock_items = {
-    &g_back_item, g_steps_item, g_step_rate_item, g_step_dir_item,
-    g_dig_in_item,
+    &g_back_item, g_clock_src_item, g_bpm_item, g_steps_item,
+    g_step_rate_item, g_step_dir_item, g_dig_in_item,
   };
   g_pitch_items = {
     &g_back_item, g_scale_item, g_octaves_item, g_start_note_item,
@@ -1497,20 +1514,15 @@ static void BuildMenu() {
 static void ClockThreadMain() {
   // 1ms tick loop. Each iteration:
   //   1) Service async requests (reset, digital-in pulse, manual clock).
-  //   2) If the internal clock is running and now >= next_edge_time,
-  //      emit one clock edge and advance the next-edge timestamp.
-  //   3) Always call Sequencer::Tick() so scheduled sub-edges fire on
-  //      time and the trigger-off timer runs while paused.
-  //   4) Refresh the display atomics.
+  //   2) Call Sequencer::Tick() — the engine self-clocks (internal-clock
+  //      generator) and fires scheduled sub-edges / trigger-off timers.
+  //   3) Refresh the display atomics.
   //
-  // The bug this replaces: previously Tick was only called at clock
-  // edges (every half-period). Sub-edges scheduled by clock-multiplier
-  // > 1 between edges accumulated and fired all at once at the next
-  // Tick — "burst then gap" instead of even sub-step spacing.
+  // The internal clock used to be synthesised here in the sim. As of
+  // #43 it lives in the engine (Sequencer::GenerateInternalClock), so
+  // this thread just pumps Tick() at ~1 kHz; the external-clock path
+  // (manual-pulse below) still calls OnClockEdge directly.
   using clock_t = std::chrono::steady_clock;
-  auto next_edge_time = clock_t::now();
-  bool clock_high     = false;
-  bool was_running    = false;
 
   while (!g_app_quitting.load()) {
     if (g_reset_request.exchange(false)) {
@@ -1542,37 +1554,15 @@ static void ClockThreadMain() {
       }
     }
 
-    const auto now    = clock_t::now();
     const auto now_ms = static_cast<uint32_t>(
         std::chrono::duration_cast<std::chrono::milliseconds>(
-            now.time_since_epoch()).count());
-    const bool running = g_clock_running.load();
-
-    // Edge-trigger when the internal clock flips on: schedule first
-    // rising edge a half-period out so it starts cleanly.
-    if (running && !was_running) {
-      const int bpm       = g_bpm.load();
-      const int period_ms = (bpm > 0) ? (60000 / bpm) : 1000;
-      next_edge_time = now + std::chrono::milliseconds(period_ms / 2);
-      clock_high     = false;
-    }
-    was_running = running;
+            clock_t::now().time_since_epoch()).count());
 
     {
       std::lock_guard<std::mutex> lk(g_mutex);
 
-      // Emit clock edges based on absolute time (allows catching up if
-      // we ever sleep a bit long).
-      if (running) {
-        while (now >= next_edge_time) {
-          clock_high = !clock_high;
-          g_sequencer.OnClockEdge(clock_high, now_ms);
-          const int bpm       = g_bpm.load();
-          const int period_ms = (bpm > 0) ? (60000 / bpm) : 1000;
-          next_edge_time += std::chrono::milliseconds(period_ms / 2);
-        }
-      }
-
+      // The engine self-clocks inside Tick() when the clock source is
+      // internal; external clocking arrives via the manual-pulse path.
       g_sequencer.Tick(now_ms);
 
       const seq::Voice& v = g_sequencer.voice(0);
@@ -1584,6 +1574,7 @@ static void ClockThreadMain() {
       g_disp_dac.store(v.last_dac());
       g_glide_ms.store(v.glide_ms_total());
       g_disp_trig.store(v.trig_active());
+      g_clock_edge_ms.store(g_sequencer.last_clock_edge_ms());
       std::memcpy(g_disp_cv,        v.cv_sequence(),      sizeof(g_disp_cv));
       std::memcpy(g_disp_trig_grid, v.trigger_sequence(), sizeof(g_disp_trig_grid));
     }
@@ -1657,20 +1648,34 @@ static void RenderSimWindow() {
   ImGui::SetNextWindowSize(ImVec2(400, 350), ImGuiCond_FirstUseEver);
   ImGui::Begin("Sim");
 
-  ImGui::SeparatorText("Internal clock generator");
-  bool running = g_clock_running.load();
-  if (ImGui::Checkbox("Generator running (S)", &running)) g_clock_running.store(running);
-  int bpm = g_bpm.load();
-  // Flash the BPM slider green for ~250 ms when DoTapTempo accepts a
-  // new tempo — gives an unmistakeable visual confirmation that the
-  // tap registered.
+  ImGui::SeparatorText("Internal clock");
+  ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f),
+                     "Engine self-clocks when source is Internal.");
+  bool internal_clk;
+  int  bpm;
+  {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    internal_clk = g_clock_src_item && g_clock_src_item->selected_index() == 1;
+    bpm          = g_bpm_item ? g_bpm_item->value() : 120;
+  }
+  if (ImGui::Checkbox("Internal clock (S)", &internal_clk)) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    g_clock_src_item->set_selected_index(internal_clk ? 1 : 0);
+    OnMenuCommit(nullptr);
+  }
+  // Flash the BPM slider green for ~250 ms when a tap accepts a new
+  // tempo — unmistakeable visual confirmation the tap registered.
   const bool tap_flash = NowMs() < g_tap_flash_until_ms_.load();
   if (tap_flash) {
     ImGui::PushStyleColor(ImGuiCol_FrameBg,        IM_COL32(60, 150, 80, 255));
     ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, IM_COL32(70, 170, 95, 255));
     ImGui::PushStyleColor(ImGuiCol_FrameBgActive,  IM_COL32(50, 130, 70, 255));
   }
-  if (ImGui::SliderInt("BPM", &bpm, 20, 240)) g_bpm.store(bpm);
+  if (ImGui::SliderInt("BPM", &bpm, 20, 300)) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    g_bpm_item->set_value(bpm);
+    OnMenuCommit(nullptr);
+  }
   if (tap_flash) ImGui::PopStyleColor(3);
   if (ImGui::Button("Tap tempo (T)", ImVec2(160, 0))) DoTapTempo();
   ImGui::SameLine();
@@ -1740,7 +1745,7 @@ static void RenderInspectorWindow() {
                 IM_COL32(220, 230, 240, 255), status);
     char meta[48];
     std::snprintf(meta, sizeof(meta), "%s   %d BPM   DAC %u",
-                  scale, g_bpm.load(),
+                  scale, g_bpm_item ? g_bpm_item->value() : 0,
                   static_cast<unsigned>(g_disp_dac.load()));
     dl->AddText(ImVec2(bnr_p0.x + 8, bnr_p0.y + 20),
                 IM_COL32(140, 160, 180, 255), meta);
@@ -1906,24 +1911,21 @@ static void DoTogglePlay() {
   }
 }
 
-// Tap-tempo (sim only — drives the internal-clock BPM). On each tap, if
-// the interval since the previous tap is in a musical range (200..3000 ms
-// → 20..300 BPM), set g_bpm. First tap of a session just records the
-// timestamp. On a successful tap, g_tap_flash_until_ms_ kicks the BPM
-// slider into a brief green flash so the user gets visible feedback.
+// Tap-tempo — forwards to Sequencer::Tap, which owns the interval
+// timing + musical-range gate. If the tap changed the BPM, sync the
+// BPM menu item to match and kick the BPM slider's green flash.
 static void DoTapTempo() {
   const auto now_ms = static_cast<uint32_t>(
       std::chrono::duration_cast<std::chrono::milliseconds>(
           std::chrono::steady_clock::now().time_since_epoch()).count());
-  const uint32_t last = g_last_tap_ms_.exchange(now_ms);
-  if (last == 0) return;
-  const uint32_t interval = now_ms - last;
-  if (interval < 200 || interval > 3000) return;     // outside musical range
-  const int new_bpm = 60000 / static_cast<int>(interval);
-  if (new_bpm >= 20 && new_bpm <= 240) {
-    g_bpm.store(new_bpm);
-    g_tap_flash_until_ms_.store(now_ms + 250);
+  int before, after;
+  {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    before = g_sequencer.bpm();
+    after  = g_sequencer.Tap(now_ms);
+    if (after != before && g_bpm_item) g_bpm_item->set_value(after);
   }
+  if (after != before) g_tap_flash_until_ms_.store(now_ms + 250);
 }
 
 // Direct navigation — the sim doesn't have to play the "encoder dance"
@@ -2255,7 +2257,15 @@ static void OnKey(GLFWwindow* win, int key, int /*sc*/, int action, int /*mods*/
       if (action == GLFW_PRESS) g_digital_pulse_request.store(true);
       break;
     case GLFW_KEY_S:
-      if (action == GLFW_PRESS) g_clock_running.store(!g_clock_running.load());
+      // Toggle clock source Ext <-> Int.
+      if (action == GLFW_PRESS) {
+        std::lock_guard<std::mutex> lk(g_mutex);
+        if (g_clock_src_item) {
+          g_clock_src_item->set_selected_index(
+              g_clock_src_item->selected_index() == 1 ? 0 : 1);
+          OnMenuCommit(nullptr);
+        }
+      }
       break;
     case GLFW_KEY_R:
       if (action == GLFW_PRESS) g_reset_request.store(true);
@@ -2544,6 +2554,7 @@ int main() {
   delete g_rotate_fwd_item;  delete g_rotate_back_item;
   delete g_run_item;         delete g_cv_source_item;
   delete g_dig_in_item;      delete g_step_dir_item;
+  delete g_clock_src_item;   delete g_bpm_item;
   delete g_font_item;        delete g_glide_item;
   delete g_cv_reach_item;
   delete g_euclid_item;      delete g_euclid_rot_item;

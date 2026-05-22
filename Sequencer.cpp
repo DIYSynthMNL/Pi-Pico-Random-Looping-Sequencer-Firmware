@@ -21,6 +21,53 @@ void Sequencer::Init() {
   has_measured_period_         = false;
   last_rising_ms_              = 0;
   clock_period_ms_             = kDefaultClockMs;
+  internal_running_            = false;
+  internal_high_               = false;
+  next_internal_edge_ms_       = 0;
+  tap_last_ms_                 = 0;
+}
+
+// Internal clock generator — emits edges into OnClockEdge() at the bpm
+// tempo when params_.clock_internal is set. Free-running so the tempo
+// keeps phase even while transport is stopped.
+void Sequencer::GenerateInternalClock(uint32_t now_ms) {
+  if (!params_.clock_internal) {
+    internal_running_ = false;   // re-arm so re-enabling restarts cleanly
+    return;
+  }
+  int bpm = params_.bpm;
+  if (bpm < 20)  bpm = 20;
+  if (bpm > 300) bpm = 300;
+  const uint32_t half = 30000u / static_cast<uint32_t>(bpm);  // half a cycle
+
+  if (!internal_running_) {
+    internal_running_      = true;
+    internal_high_         = false;
+    next_internal_edge_ms_ = now_ms + half;
+    // Seed the period so multiplier sub-edges work from the first edge
+    // (OnClockEdge re-measures it rising-to-rising thereafter).
+    clock_period_ms_       = 60000u / static_cast<uint32_t>(bpm);
+    has_measured_period_   = true;
+  }
+  while (now_ms >= next_internal_edge_ms_) {
+    internal_high_ = !internal_high_;
+    OnClockEdge(internal_high_, next_internal_edge_ms_);
+    next_internal_edge_ms_ += half;
+  }
+}
+
+int Sequencer::Tap(uint32_t now_ms) {
+  if (tap_last_ms_ != 0) {
+    const uint32_t interval = now_ms - tap_last_ms_;
+    if (interval >= 200 && interval <= 3000) {   // 20..300 BPM musical range
+      int b = static_cast<int>(60000u / interval);
+      if (b < 20)  b = 20;
+      if (b > 300) b = 300;
+      params_.bpm = b;
+    }
+  }
+  tap_last_ms_ = now_ms;
+  return params_.bpm;
 }
 
 void Sequencer::Reset() {
@@ -69,6 +116,10 @@ void Sequencer::RequestAdvance(int i, uint32_t now_ms, uint32_t voice_period) {
 }
 
 void Sequencer::Tick(uint32_t now_ms) {
+  // Self-clock first (free-running — edges no-op'd by OnClockEdge while
+  // disabled, but the generator keeps phase).
+  GenerateInternalClock(now_ms);
+
   if (!params_.enabled) {
     // Transport disabled — drop any pending sub-edges + swing advances
     // so they don't burst-fire when transport re-enables. Trigger-off
@@ -112,6 +163,8 @@ void Sequencer::Tick(uint32_t now_ms) {
 
 
 void Sequencer::OnClockEdge(bool rising, uint32_t now_ms) {
+  // Note the edge even while disabled — drives the host clock indicator.
+  last_clock_edge_ms_ = now_ms;
   if (!params_.enabled) return;
 
   if (rising && !step_changed_on_clock_pulse_) {
