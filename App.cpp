@@ -1273,3 +1273,77 @@ void OpenMainMenu() {
 }
 bool IsMainMenuOnTop()         { return g_views.top() == &g_main_view; }
 void MainMenuJumpTo(int idx)   { g_main_view.JumpTo(idx); }
+
+// ============================================================
+//  Input action helpers — wrap the mutex + dispatch on encoder
+//  events, transport, voice cycle, navigation. Hosts call these
+//  from their button / keyboard handlers.
+// ============================================================
+// ============================================================
+//  Input action helpers — shared by keyboard handler and the
+//  "Encoder & Inputs" ImGui window's clickable buttons.
+// ============================================================
+void DoEncoderRotate(int delta) {
+  std::lock_guard<std::mutex> lk(g_mutex);
+  g_views.OnRotate(delta);
+}
+void DoEncoderPress() {
+  std::lock_guard<std::mutex> lk(g_mutex);
+  g_views.OnPress();
+}
+void DoEncoderLongPress() {
+  std::lock_guard<std::mutex> lk(g_mutex);
+  g_views.OnLongPress();
+}
+void DoCyclePlaybackLayout() {
+  std::lock_guard<std::mutex> lk(g_mutex);
+  CyclePlaybackLayout();
+}
+
+// Switch the active voice. Re-targets the per-voice menu items and
+// flashes a "VOICE n" overlay.
+void DoSetVoice(int v) {
+  if (v < 0 || v >= seq::Sequencer::kVoiceCount) return;
+  std::lock_guard<std::mutex> lk(g_mutex);
+  if (v == g_active_voice.load()) return;
+  g_active_voice.store(v);
+  if (g_voice_item) g_voice_item->set_selected_index(v);
+  LoadMenuItemsFromActiveVoice();
+  g_voice_flash_until_ms.store(NowMs() + 900);
+}
+// Cycle the active voice V1 -> V2 -> V3 -> V4 -> V1. Bound to the Tab
+// key and a Hardware-window button.
+void DoCycleVoice() {
+  DoSetVoice((g_active_voice.load() + 1) % seq::Sequencer::kVoiceCount);
+}
+
+// Transport toggle — flips engine "Play" param via the menu item, which
+// also fires OnMenuCommit so the engine and all other surfaces see the
+// change. Bound to P key + big PLAY/STOP banner button.
+void DoTogglePlay() {
+  std::lock_guard<std::mutex> lk(g_mutex);
+  if (g_run_item) {
+    g_run_item->set_value(!g_run_item->value());
+    OnMenuCommit(nullptr);
+  }
+}
+// Direct navigation — the sim doesn't have to play the "encoder dance"
+// to get into the menu. These helpers manipulate the view stack
+// directly so a mouse-driven user can jump anywhere in one click.
+void DoGoHome() {
+  std::lock_guard<std::mutex> lk(g_mutex);
+  while (g_views.can_pop()) g_views.Pop();   // pop to PlaybackView (depth 1)
+}
+void DoOpenMainMenu() {
+  std::lock_guard<std::mutex> lk(g_mutex);
+  OpenMainMenu();
+}
+void DoOpenSubmenu(seq::MenuListView* sub) {
+  std::lock_guard<std::mutex> lk(g_mutex);
+  OpenMainMenu();
+  g_views.Push(sub);
+}
+void DoBack() {
+  // Pop one level. Already what long-press does — wrapper for clarity.
+  DoEncoderLongPress();
+}

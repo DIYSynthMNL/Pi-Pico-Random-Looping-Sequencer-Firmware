@@ -240,3 +240,21 @@ void SetPlaybackLayout(int target_idx);
 void OpenMainMenu();          // Pop to PlaybackView, then push main menu.
 bool IsMainMenuOnTop();
 void MainMenuJumpTo(int idx);
+
+// ============================================================
+//  Input action helpers — take g_mutex, dispatch the event
+// ============================================================
+// Hosts call these from their button / keyboard / ImGui handlers.
+void DoEncoderRotate(int delta);
+void DoEncoderPress();
+void DoEncoderLongPress();
+
+void DoCyclePlaybackLayout();
+void DoSetVoice(int v);
+void DoCycleVoice();
+void DoTogglePlay();
+
+void DoGoHome();                    // Pop to playback root.
+void DoOpenMainMenu();
+void DoOpenSubmenu(seq::MenuListView* sub);
+void DoBack();                      // Single Pop (= long-press semantic).

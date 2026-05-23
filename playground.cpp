@@ -136,9 +136,6 @@ std::atomic<uint32_t> g_tap_flash_until_ms_{0};
 //  Forward decls for input helpers used by the Sim window before
 //  their definitions appear below.
 // ============================================================
-static void DoCyclePlaybackLayout();
-static void DoCycleVoice();
-static void DoTogglePlay();
 static void DoTapTempo();
 
 // Sim impl of App's NowMs() — milliseconds since the steady_clock
@@ -767,22 +764,6 @@ static void RenderInspectorWindow() {
   ImGui::End();
 }
 
-// ============================================================
-//  Input action helpers — shared by keyboard handler and the
-//  "Encoder & Inputs" ImGui window's clickable buttons.
-// ============================================================
-static void DoEncoderRotate(int delta) {
-  std::lock_guard<std::mutex> lk(g_mutex);
-  g_views.OnRotate(delta);
-}
-static void DoEncoderPress() {
-  std::lock_guard<std::mutex> lk(g_mutex);
-  g_views.OnPress();
-}
-static void DoEncoderLongPress() {
-  std::lock_guard<std::mutex> lk(g_mutex);
-  g_views.OnLongPress();
-}
 // Returns the MenuListView currently on top, or nullptr if the top view
 // isn't a menu list (PlaybackView, an editor view, etc.). Used by the
 // number-key / Encoder-window-button shortcuts which should only jump
@@ -807,39 +788,8 @@ static void DoMenuJump(int index) {
     MainMenuJumpTo(index);
   }
 }
-static void DoCyclePlaybackLayout() {
-  std::lock_guard<std::mutex> lk(g_mutex);
-  CyclePlaybackLayout();
-}
 
-// Switch the active voice. Re-targets the per-voice menu items and
-// flashes a "VOICE n" overlay.
-static void DoSetVoice(int v) {
-  if (v < 0 || v >= seq::Sequencer::kVoiceCount) return;
-  std::lock_guard<std::mutex> lk(g_mutex);
-  if (v == g_active_voice.load()) return;
-  g_active_voice.store(v);
-  if (g_voice_item) g_voice_item->set_selected_index(v);
-  LoadMenuItemsFromActiveVoice();
-  g_voice_flash_until_ms.store(NowMs() + 900);
-}
 
-// Cycle the active voice V1 -> V2 -> V3 -> V4 -> V1. Bound to the Tab
-// key and a Hardware-window button.
-static void DoCycleVoice() {
-  DoSetVoice((g_active_voice.load() + 1) % seq::Sequencer::kVoiceCount);
-}
-
-// Transport toggle — flips engine "Play" param via the menu item, which
-// also fires OnMenuCommit so the engine and all other surfaces see the
-// change. Bound to P key + big PLAY/STOP banner button.
-static void DoTogglePlay() {
-  std::lock_guard<std::mutex> lk(g_mutex);
-  if (g_run_item) {
-    g_run_item->set_value(!g_run_item->value());
-    OnMenuCommit(nullptr);
-  }
-}
 
 // Tap-tempo — forwards to Sequencer::Tap, which owns the interval
 // timing + musical-range gate. If the tap changed the BPM, sync the
@@ -858,26 +808,6 @@ static void DoTapTempo() {
   if (after != before) g_tap_flash_until_ms_.store(now_ms + 250);
 }
 
-// Direct navigation — the sim doesn't have to play the "encoder dance"
-// to get into the menu. These helpers manipulate the view stack
-// directly so a mouse-driven user can jump anywhere in one click.
-static void DoGoHome() {
-  std::lock_guard<std::mutex> lk(g_mutex);
-  while (g_views.can_pop()) g_views.Pop();   // pop to PlaybackView (depth 1)
-}
-static void DoOpenMainMenu() {
-  std::lock_guard<std::mutex> lk(g_mutex);
-  OpenMainMenu();
-}
-static void DoOpenSubmenu(seq::MenuListView* sub) {
-  std::lock_guard<std::mutex> lk(g_mutex);
-  OpenMainMenu();
-  g_views.Push(sub);
-}
-static void DoBack() {
-  // Pop one level. Already what long-press does — wrapper for clarity.
-  DoEncoderLongPress();
-}
 
 // ============================================================
 //  Hardware window — buttons that mirror real-panel controls
