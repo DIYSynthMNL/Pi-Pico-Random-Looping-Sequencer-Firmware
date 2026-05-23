@@ -202,6 +202,7 @@ extern seq::ActionItem*             g_clear_cv_item;
 extern seq::ActionItem*             g_clear_trig_item;
 extern seq::ActionItem*             g_rotate_fwd_item;
 extern seq::ActionItem*             g_rotate_back_item;
+extern seq::ActionItem*             g_randomize_item;
 extern seq::ToggleItem*             g_run_item;
 extern seq::GridSelectItem*         g_cv_source_item;
 extern seq::GridSelectItem*         g_dig_in_item;
@@ -238,12 +239,13 @@ void UpdateMenuTitles();
 // commit callback, so this won't recurse.
 void LoadMenuItemsFromActiveVoice();
 
-// One-shot actions wired to the Clear / Rotate menu items. Caller
-// holds g_mutex (the menu OnPress path runs under lock).
+// One-shot actions wired to the Clear / Rotate / Randomize menu items.
+// Caller holds g_mutex (the menu OnPress path runs under lock).
 void ActionClearCv(void* user);
 void ActionClearTriggers(void* user);
 void ActionRotateFwd(void* user);
 void ActionRotateBack(void* user);
+void ActionRandomize(void* user);
 
 // The shared menu-commit callback — syncs every menu item into the
 // engine, handles the voice-switch case, then asks the host to
@@ -293,3 +295,7 @@ void DoGoHome();                    // Pop to playback root.
 void DoOpenMainMenu();
 void DoOpenSubmenu(seq::MenuListView* sub);
 void DoBack();                      // Single Pop (= long-press semantic).
+
+// Scramble the active voice's pattern (CV + triggers) in-place.
+// Bound to the Randomize button + a sim shortcut.
+void DoRandomize();

@@ -81,6 +81,26 @@ void Voice::RotatePattern(int dir) {
   last_euclid_pulses_ = -1;
 }
 
+void Voice::Randomize(const uint16_t* scale, int scale_length) {
+  if (!scale || scale_length <= 0) return;
+  int steps = params_.number_of_steps;
+  if (steps < kMinSteps) steps = kMinSteps;
+  if (steps > kMaxSteps) steps = kMaxSteps;
+  std::uniform_int_distribution<int> scale_dist(0, scale_length - 1);
+  std::uniform_int_distribution<int> coin(0, 1);
+  for (int i = 0; i < steps; ++i) {
+    if (!(params_.cv_lock_mask & (1u << i))) {
+      cv_sequence_[i] = scale[scale_dist(rng_)];
+    }
+    if (!(params_.trig_lock_mask & (1u << i))) {
+      trigger_sequence_[i] = static_cast<uint8_t>(coin(rng_));
+    }
+  }
+  // If Euclidean is on it'll otherwise overwrite our random triggers on
+  // the next Advance — force it to reassert from the new state.
+  last_euclid_pulses_ = -1;
+}
+
 void Voice::SetSequences(const uint16_t* cv, const uint8_t* trig) {
   if (cv) {
     for (int i = 0; i < kMaxSteps; ++i) cv_sequence_[i] = cv[i];

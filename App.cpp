@@ -94,6 +94,7 @@ seq::ActionItem*             g_clear_cv_item     = nullptr;
 seq::ActionItem*             g_clear_trig_item   = nullptr;
 seq::ActionItem*             g_rotate_fwd_item   = nullptr;
 seq::ActionItem*             g_rotate_back_item  = nullptr;
+seq::ActionItem*             g_randomize_item    = nullptr;
 seq::ToggleItem*             g_run_item          = nullptr;
 seq::GridSelectItem*         g_cv_source_item    = nullptr;
 seq::GridSelectItem*         g_dig_in_item       = nullptr;
@@ -128,6 +129,9 @@ void ActionRotateFwd(void* /*user*/) {
 }
 void ActionRotateBack(void* /*user*/) {
   g_sequencer.voice(g_active_voice.load()).RotatePattern(-1);
+}
+void ActionRandomize(void* /*user*/) {
+  g_sequencer.voice(g_active_voice.load()).Randomize(g_scale, g_scale_count);
 }
 
 // ============================================================
@@ -1174,6 +1178,9 @@ void BuildMenu() {
       "Rotate Fwd",  &ActionRotateFwd,  nullptr);
   g_rotate_back_item  = new seq::ActionItem(
       "Rotate Back", &ActionRotateBack, nullptr);
+  g_randomize_item    = new seq::ActionItem(
+      "Randomize",   &ActionRandomize,  nullptr,
+      /*confirm=*/true, "Randomize pattern?");
   g_cv_source_item    = new seq::GridSelectItem(
       "CV Source", kCvSourceNames, kCvSourceCount, 0,
       /*cols=*/3);
@@ -1225,7 +1232,7 @@ void BuildMenu() {
   g_actions_items = {
     &g_back_item,
     &g_voice_header, g_clear_cv_item, g_clear_trig_item,
-    g_rotate_fwd_item, g_rotate_back_item,
+    g_rotate_fwd_item, g_rotate_back_item, g_randomize_item,
   };
   g_settings_items = {
     &g_back_item,
@@ -1351,4 +1358,8 @@ void DoOpenSubmenu(seq::MenuListView* sub) {
 void DoBack() {
   // Pop one level. Already what long-press does — wrapper for clarity.
   DoEncoderLongPress();
+}
+void DoRandomize() {
+  AppLock lk(g_mutex);
+  ActionRandomize(nullptr);
 }

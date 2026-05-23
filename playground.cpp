@@ -833,6 +833,8 @@ static void RenderHardwareWindow() {
   ImGui::SameLine();
   if (ImGui::Button("Digital in (D)",   ImVec2(140, 0))) g_digital_pulse_request.store(true);
   if (ImGui::Button("Reset (R)",        ImVec2(140, 0))) g_reset_request.store(true);
+  ImGui::SameLine();
+  if (ImGui::Button("Randomize (X)",    ImVec2(140, 0))) DoRandomize();
 
   ImGui::SeparatorText("Voice");
   {
@@ -856,6 +858,7 @@ static void RenderHardwareWindow() {
   row("D",            "Digital-in pulse");
   row("R",            "Reset transport");
   row("Tab",          "Cycle active voice");
+  row("X",            "Randomize active voice");
   ImGui::EndTable();
 
   ImGui::End();
@@ -1171,6 +1174,9 @@ static void OnKey(GLFWwindow* win, int key, int /*sc*/, int action, int /*mods*/
       if (action == GLFW_PRESS) {
         g_audition_enabled.store(!g_audition_enabled.load());
       }
+      break;
+    case GLFW_KEY_X:
+      if (action == GLFW_PRESS) DoRandomize();
       break;
     case GLFW_KEY_ESCAPE:
     case GLFW_KEY_Q:

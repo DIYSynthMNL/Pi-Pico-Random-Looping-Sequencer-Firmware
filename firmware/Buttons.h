@@ -21,12 +21,12 @@
 class Buttons {
  public:
   enum Id : uint8_t {
-    Up = 0, Down, Click, Back, Play, Tap, Voice,
+    Up = 0, Down, Click, Back, Play, Tap, Voice, Random,
     Count
   };
 
   // GPIO pin assignment — sequential by default, override via Init().
-  static constexpr uint8_t kDefaultPins[Count] = {6, 7, 8, 9, 10, 11, 12};
+  static constexpr uint8_t kDefaultPins[Count] = {6, 7, 8, 9, 10, 11, 12, 13};
 
   // Debounce window — the button has to be stable in the new state
   // for this many ms before the press is committed.

@@ -51,7 +51,7 @@ Ssd1306* g_drv = nullptr;
 #endif
 
 constexpr const char* kButtonName[Buttons::Count] = {
-  "Up", "Down", "Click", "Back", "Play", "Tap", "Voice"
+  "Up", "Down", "Click", "Back", "Play", "Tap", "Voice", "Random"
 };
 }  // namespace
 
@@ -90,7 +90,8 @@ static void OnButton(Buttons::Id id) {
     case Buttons::Back:  DoEncoderLongPress(); break;
     case Buttons::Play:  DoTogglePlay();       break;
     case Buttons::Tap:   DoTapTempo();         break;
-    case Buttons::Voice: DoCycleVoice();       break;
+    case Buttons::Voice:  DoCycleVoice();      break;
+    case Buttons::Random: DoRandomize();       break;
     default: break;
   }
 }
@@ -127,7 +128,7 @@ int main() {
   g_drv = &oled_drv;
 
   // Buttons.
-  LOG("BOOT", "buttons init: GPIO 6..12");
+  LOG("BOOT", "buttons init: GPIO 6..13");
   Buttons buttons;
   buttons.Init(&OnButton);
 

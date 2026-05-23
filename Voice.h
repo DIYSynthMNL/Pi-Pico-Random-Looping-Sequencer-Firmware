@@ -121,6 +121,12 @@ class Voice {
   // later (step i → i+1, last wraps to 0); dir < 0 shifts earlier.
   void RotatePattern(int dir);
 
+  // Replace cv_sequence + trigger_sequence within the active
+  // number_of_steps window with a fresh random pattern — uniform-random
+  // scale degree per step, 50% trigger density. Locked steps
+  // (cv_lock_mask / trig_lock_mask bits) are left untouched.
+  void Randomize(const uint16_t* scale, int scale_length);
+
   // Bulk-load both per-step arrays. Used by the sim's persistence
   // layer to restore the live mutated state after restart. `cv` and
   // `trig` must each point to kMaxSteps entries. Pass nullptr to skip

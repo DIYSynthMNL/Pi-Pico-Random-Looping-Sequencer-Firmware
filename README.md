@@ -83,6 +83,7 @@ The firmware targets a **Raspberry Pi Pico 2** (RP2350) driving:
 | Play button  | 14         | **GP10**| transport toggle |
 | Tap button   | 15         | **GP11**| tap tempo |
 | Voice button | 16         | **GP12**| cycle active voice (V1 → V2 → V3 → V4) |
+| Random button| 17         | **GP13**| scramble the active voice's pattern (CV + triggers; respects step locks) |
 | USB-C        | —          | —       | Power + USB-CDC serial for boot/debug prints |
 | LED          | onboard    | GP25    | heartbeat |
 
