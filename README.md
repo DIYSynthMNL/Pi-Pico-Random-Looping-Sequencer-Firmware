@@ -95,17 +95,53 @@ bus errors over longer runs, add external 4.7 kΩ pull-ups from SDA/SCL to
 External Eurorack jacks (clock in, digital in, CV out, gate out) are **not**
 wired by this firmware yet — see the roadmap in `firmware/main.cpp`.
 
+## Dev environment setup (macOS)
+
+One-time setup for building + flashing the Pico 2 firmware.
+
+```sh
+# 1. VS Code (skip if already installed)
+brew install --cask visual-studio-code
+
+# 2. Optional but handy: install the `code` CLI shim so `code .` works
+#    from the terminal. From inside VS Code:
+#      Cmd+Shift+P  ->  "Shell Command: Install 'code' command in PATH"
+
+# 3. Install the official Raspberry Pi Pico extension
+code --install-extension raspberry-pi.raspberry-pi-pico
+
+# 4. Optional: a CLI serial reader for the USB-CDC logs
+brew install picocom         # nicer than the built-in `screen`
+```
+
+The Pico extension **bundles the Pico SDK, the ARM toolchain (`arm-none-eabi-gcc`),
+OpenOCD, CMake, Ninja, and `picotool`** — so you don't need to brew-install
+any of those separately. On first project import it downloads everything
+into `~/.pico-sdk/` (takes a few minutes — watch the progress in VS Code's
+bottom-right corner).
+
+If you'd rather build from the command line without VS Code, see the
+header comment in `firmware/CMakeLists.txt` for the bare `brew install`
++ `cmake` / `make` recipe.
+
 ## Firmware build (Pico 2)
 
-Easiest path on macOS — install VS Code's official
-[Raspberry Pi Pico extension](https://marketplace.visualstudio.com/items?itemName=raspberry-pi.raspberry-pi-pico),
-which bundles the SDK + ARM toolchain + picotool. Then:
+Open the repo and let the Pico extension take it from there:
+
+```sh
+code .
+```
+
+Then in VS Code:
 
 1. **Cmd+Shift+P** → *"Raspberry Pi Pico: Import Project"* → pick the
-   `firmware/` subfolder; board type `pico2`; SDK 2.x.
-2. Click **Compile Project** in the Pico sidebar.
-3. Hold BOOTSEL on the Pico while plugging in USB → it mounts as
-   `RPI-RP2` → drag `firmware/build/seq_firmware.uf2` onto it.
+   `firmware/` subfolder; board type **`pico2`**; SDK **2.x**.
+2. Click **Compile Project** in the Pico sidebar (raspberry icon on
+   the left).
+3. Hold the BOOTSEL button on the Pico while plugging in USB → the
+   board mounts as a USB drive called `RPI-RP2` → drag
+   `firmware/build/seq_firmware.uf2` onto it. The Pico reboots
+   automatically and starts running the firmware.
 
 USB-CDC serial prints boot status + button events to the host:
 
