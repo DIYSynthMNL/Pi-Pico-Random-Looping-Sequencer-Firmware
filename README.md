@@ -61,6 +61,64 @@ make run
 
 All other params are driven via ImGui widgets in the Controls window.
 
+## Hardware
+
+The firmware targets a **Raspberry Pi Pico 2** (RP2350) driving:
+
+- an **SSD1306 OLED** (128×64, I²C, address `0x3C`) — the menu/UI display
+- **7 momentary switches** — menu navigation + fast actions
+
+### Pinout
+
+| Signal       | Pico 2 pin | GPIO    | Notes |
+|--------------|-----------:|---------|-------|
+| OLED VCC     | 36         | —       | 3V3 OUT (most SSD1306 modules also accept 5 V on VSYS) |
+| OLED GND     | 38         | —       | any GND pin |
+| OLED SDA     | 6          | **GP4** | I²C0 SDA |
+| OLED SCL     | 7          | **GP5** | I²C0 SCL |
+| Up button    | 9          | **GP6** | rotate −1 (each button: one leg to GPIO, other leg to GND) |
+| Down button  | 10         | **GP7** | rotate +1 |
+| Click button | 11         | **GP8** | encoder press |
+| Back button  | 12         | **GP9** | long-press / cancel |
+| Play button  | 14         | **GP10**| transport toggle |
+| Tap button   | 15         | **GP11**| tap tempo |
+| Voice button | 16         | **GP12**| cycle active voice (V1 → V2 → V3 → V4) |
+| USB-C        | —          | —       | Power + USB-CDC serial for boot/debug prints |
+| LED          | onboard    | GP25    | heartbeat |
+
+No external resistors needed for the buttons — the Pico's internal pull-ups
+(~50 kΩ) are enabled in software. For the OLED, the Pico's internal pull-ups
+on SDA/SCL are usually fine at 400 kHz over short jumper wires; if you see
+bus errors over longer runs, add external 4.7 kΩ pull-ups from SDA/SCL to
+3V3.
+
+External Eurorack jacks (clock in, digital in, CV out, gate out) are **not**
+wired by this firmware yet — see the roadmap in `firmware/main.cpp`.
+
+## Firmware build (Pico 2)
+
+Easiest path on macOS — install VS Code's official
+[Raspberry Pi Pico extension](https://marketplace.visualstudio.com/items?itemName=raspberry-pi.raspberry-pi-pico),
+which bundles the SDK + ARM toolchain + picotool. Then:
+
+1. **Cmd+Shift+P** → *"Raspberry Pi Pico: Import Project"* → pick the
+   `firmware/` subfolder; board type `pico2`; SDK 2.x.
+2. Click **Compile Project** in the Pico sidebar.
+3. Hold BOOTSEL on the Pico while plugging in USB → it mounts as
+   `RPI-RP2` → drag `firmware/build/seq_firmware.uf2` onto it.
+
+USB-CDC serial prints boot status + button events to the host:
+
+```sh
+screen /dev/cu.usbmodem* 115200            # macOS built-in (Ctrl-A K to quit)
+# or
+brew install picocom
+picocom -b 115200 --imap lfcrlf /dev/cu.usbmodem*
+```
+
+Direct (no VS Code): see header comment in `firmware/CMakeLists.txt` for
+the `cmake` / `make` commands.
+
 ## Files
 
 | File | Purpose |
@@ -73,13 +131,17 @@ All other params are driven via ImGui widgets in the Controls window.
 
 ## What's intentionally *not* here
 
-- **Pico-SDK firmware host (`main.cpp`)**. That's the next chunk of work.
-  When written, it lives next to this code and links the same
-  `SequencerEngine.{h,cpp}` and `Scales.h`. The engine API takes a `now_ms`
-  argument exactly so the same code runs under both hosts.
-- **The hardware menu UX.** The playground uses ImGui sliders directly to
-  drive params — it's for engine development, not menu UX testing. The
-  on-OLED menu remains the Pico host's responsibility.
+- **CV / gate outputs.** The firmware drives the menu UI and engine; the
+  DAC + gate-output GPIO layer is the next phase. The engine already
+  exposes `voice(i).last_dac()` / `trig_active()` — the firmware host
+  just needs to write those to hardware each tick.
+- **External clock / digital-in jacks.** Same story — `Sequencer` already
+  has `OnClockEdge` / `OnDigitalEdge`; the firmware host hooks them to
+  GPIO IRQs once the front panel is wired.
+- **Flash-backed persistence.** Firmware `SaveStateLocked` /
+  `LoadStateLocked` are currently no-ops, so every cold boot starts from
+  defaults. The sim writes to a text file; the firmware version will use
+  the Pico's onboard flash sector.
 
 ## Tested on
 
