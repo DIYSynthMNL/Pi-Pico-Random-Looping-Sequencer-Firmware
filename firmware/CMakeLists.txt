@@ -36,15 +36,21 @@ set(CMAKE_CXX_STANDARD 17)
 
 pico_sdk_init()
 
-# Phase 3 target: blink the onboard LED to prove the toolchain works.
-# Phases 4+ will add the SSD1306 driver, button polling, and link the
-# shared App + engine sources from the repo root.
+# Phase 4 target: SSD1306 OLED first light + LED blink. Phases 5-6 will
+# add button polling and link the shared App + engine sources from the
+# repo root.
 add_executable(seq_firmware
   main.cpp
+  Ssd1306.cpp
 )
+
+# FakeOled.h (the framebuffer + drawing primitives the App layer fills)
+# lives at the repo root, alongside the rest of the engine.
+target_include_directories(seq_firmware PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
 
 target_link_libraries(seq_firmware
   pico_stdlib
+  hardware_i2c
 )
 
 # USB CDC serial for printf — handy when bringing up new hardware.
