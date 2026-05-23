@@ -42,6 +42,7 @@ pico_sdk_init()
 add_executable(seq_firmware
   main.cpp
   Ssd1306.cpp
+  Buttons.cpp
 )
 
 # FakeOled.h (the framebuffer + drawing primitives the App layer fills)
