@@ -225,3 +225,18 @@ void BuildMenu();
 // will use the Pico's onboard flash. Both called under g_mutex.
 void SaveStateLocked();
 void LoadStateLocked();
+
+// ============================================================
+//  PlaybackView / MainMenuView wrappers
+// ============================================================
+// PlaybackView and MainMenuView are defined inside App.cpp — these
+// helpers let hosts drive them without taking a header dependency on
+// the class internals. Callers hold g_mutex.
+void CyclePlaybackLayout(bool forward = true);
+int  PlaybackLayoutIdx();
+int  PlaybackLayoutCount();
+void SetPlaybackLayout(int target_idx);
+
+void OpenMainMenu();          // Pop to PlaybackView, then push main menu.
+bool IsMainMenuOnTop();
+void MainMenuJumpTo(int idx);
