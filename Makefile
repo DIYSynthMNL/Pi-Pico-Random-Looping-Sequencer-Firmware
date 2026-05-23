@@ -27,14 +27,19 @@ ENGINE_SRCS = Voice.cpp Sequencer.cpp Menu.cpp
 
 ENGINE_HDRS = Voice.h Sequencer.h Scales.h FakeOled.h Menu.h
 
+# App layer — shared between the sim host (playground.cpp) and the
+# Pico-SDK firmware host (firmware/main.cpp, once it lands).
+APP_SRCS = App.cpp
+APP_HDRS = App.h
+
 all: playground
 
 imgui/imgui.cpp:
 	@echo "Cloning Dear ImGui v1.91.0..."
 	git clone --depth 1 --branch v1.91.0 https://github.com/ocornut/imgui imgui
 
-playground: playground.cpp $(ENGINE_SRCS) $(ENGINE_HDRS) $(IMGUI_SRCS) | imgui/imgui.cpp
-	$(CXX) $(CXXFLAGS) $(INCLUDES) playground.cpp $(ENGINE_SRCS) $(IMGUI_SRCS) -o $@ $(LIBS)
+playground: playground.cpp $(ENGINE_SRCS) $(ENGINE_HDRS) $(APP_SRCS) $(APP_HDRS) $(IMGUI_SRCS) | imgui/imgui.cpp
+	$(CXX) $(CXXFLAGS) $(INCLUDES) playground.cpp $(ENGINE_SRCS) $(APP_SRCS) $(IMGUI_SRCS) -o $@ $(LIBS)
 
 run: playground
 	./playground
