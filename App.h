@@ -13,7 +13,6 @@
 
 #include <atomic>
 #include <cstdint>
-#include <mutex>
 #include <vector>
 #include "Voice.h"
 #include "Sequencer.h"
@@ -22,13 +21,50 @@
 #include "Menu.h"
 
 // ============================================================
+//  AppMutex — cross-host mutex
+// ============================================================
+// std::mutex on the sim (libstdc++), the Pico SDK's mutex_t in firmware
+// (newlib on bare-metal RP2350 doesn't provide <mutex>). AppLock is the
+// RAII helper used everywhere instead of std::lock_guard.
+#if defined(PICO_BUILD)
+  #include "pico/mutex.h"
+  class AppMutex {
+   public:
+    AppMutex() { mutex_init(&m_); }
+    void lock()   { mutex_enter_blocking(&m_); }
+    void unlock() { mutex_exit(&m_); }
+   private:
+    mutex_t m_;
+  };
+#else
+  #include <mutex>
+  class AppMutex {
+   public:
+    void lock()   { m_.lock(); }
+    void unlock() { m_.unlock(); }
+   private:
+    std::mutex m_;
+  };
+#endif
+
+class AppLock {
+ public:
+  explicit AppLock(AppMutex& m) : m_(m) { m_.lock(); }
+  ~AppLock() { m_.unlock(); }
+  AppLock(const AppLock&)            = delete;
+  AppLock& operator=(const AppLock&) = delete;
+ private:
+  AppMutex& m_;
+};
+
+// ============================================================
 //  Shared state — owned by App, referenced from every host
 // ============================================================
 
 // Serialises engine + menu-item + scale-buffer mutation. The sim host
 // uses it from the clock / UI / audio threads; on single-core firmware
 // it just never contends.
-extern std::mutex             g_mutex;
+extern AppMutex               g_mutex;
 
 extern seq::Sequencer         g_sequencer;
 // Per-voice mirror of each Voice's params — the menu's working copy,

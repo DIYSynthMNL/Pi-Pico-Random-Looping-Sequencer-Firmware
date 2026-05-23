@@ -76,7 +76,7 @@ void LoadStateLocked() {}
 // playground.cpp because it also kicks a slider flash; firmware just
 // wants the engine + BPM-item update.
 static void DoTapTempo() {
-  std::lock_guard<std::mutex> lk(g_mutex);
+  AppLock lk(g_mutex);
   const int after = g_sequencer.Tap(NowMs());
   if (g_bpm_item) g_bpm_item->set_value(after);
 }
@@ -150,7 +150,7 @@ int main() {
     buttons.Poll(now);
 
     {
-      std::lock_guard<std::mutex> lk(g_mutex);
+      AppLock lk(g_mutex);
       g_sequencer.Tick(now);
       // Active-voice display mirrors (read lock-free by the views).
       const seq::Voice& v = g_sequencer.voice(g_active_voice.load());
@@ -174,7 +174,7 @@ int main() {
 
     if (now - last_draw_ms >= kFrameIntervalMs) {
       {
-        std::lock_guard<std::mutex> lk(g_mutex);
+        AppLock lk(g_mutex);
         g_views.Draw(g_oled);
       }
       oled_drv.Push(g_oled);

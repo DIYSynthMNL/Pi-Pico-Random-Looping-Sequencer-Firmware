@@ -394,14 +394,14 @@ static void ClockThreadMain() {
 
   while (!g_app_quitting.load()) {
     if (g_reset_request.exchange(false)) {
-      std::lock_guard<std::mutex> lk(g_mutex);
+      AppLock lk(g_mutex);
       g_sequencer.Reset();
     }
     if (g_digital_pulse_request.exchange(false)) {
       const auto t0 = static_cast<uint32_t>(
           std::chrono::duration_cast<std::chrono::milliseconds>(
               clock_t::now().time_since_epoch()).count());
-      std::lock_guard<std::mutex> lk(g_mutex);
+      AppLock lk(g_mutex);
       g_sequencer.OnDigitalEdge(true,  t0);
       g_sequencer.OnDigitalEdge(false, t0 + 1);
     }
@@ -411,13 +411,13 @@ static void ClockThreadMain() {
               clock_t::now().time_since_epoch()).count());
       constexpr uint32_t kManualGateMs = 100;
       {
-        std::lock_guard<std::mutex> lk(g_mutex);
+        AppLock lk(g_mutex);
         g_sequencer.OnClockEdge(true, t0);
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(kManualGateMs));
       const auto t1 = t0 + kManualGateMs;
       {
-        std::lock_guard<std::mutex> lk(g_mutex);
+        AppLock lk(g_mutex);
         g_sequencer.OnClockEdge(false, t1);
       }
     }
@@ -427,7 +427,7 @@ static void ClockThreadMain() {
             clock_t::now().time_since_epoch()).count());
 
     {
-      std::lock_guard<std::mutex> lk(g_mutex);
+      AppLock lk(g_mutex);
 
       // The engine self-clocks inside Tick() when the clock source is
       // internal; external clocking arrives via the manual-pulse path.
@@ -485,7 +485,7 @@ static void ClockThreadMain() {
 static void RenderOledWidget() {
   // Render whatever view is on top of the stack into the framebuffer.
   {
-    std::lock_guard<std::mutex> lk(g_mutex);
+    AppLock lk(g_mutex);
     g_views.Draw(g_oled);
   }
   ImGui::SetNextWindowPos (ImVec2(10, 30),  ImGuiCond_FirstUseEver);
@@ -550,12 +550,12 @@ static void RenderSimWindow() {
   bool internal_clk;
   int  bpm;
   {
-    std::lock_guard<std::mutex> lk(g_mutex);
+    AppLock lk(g_mutex);
     internal_clk = g_clock_src_item && g_clock_src_item->selected_index() == 1;
     bpm          = g_bpm_item ? g_bpm_item->value() : 120;
   }
   if (ImGui::Checkbox("Internal clock (S)", &internal_clk)) {
-    std::lock_guard<std::mutex> lk(g_mutex);
+    AppLock lk(g_mutex);
     g_clock_src_item->set_selected_index(internal_clk ? 1 : 0);
     OnMenuCommit(nullptr);
   }
@@ -568,7 +568,7 @@ static void RenderSimWindow() {
     ImGui::PushStyleColor(ImGuiCol_FrameBgActive,  IM_COL32(50, 130, 70, 255));
   }
   if (ImGui::SliderInt("BPM", &bpm, 20, 300)) {
-    std::lock_guard<std::mutex> lk(g_mutex);
+    AppLock lk(g_mutex);
     g_bpm_item->set_value(bpm);
     OnMenuCommit(nullptr);
   }
@@ -749,7 +749,7 @@ static void RenderInspectorWindow() {
   // octave combination is doing what you expect.
   ImGui::SeparatorText("Active scale notes");
   {
-    std::lock_guard<std::mutex> lk(g_mutex);
+    AppLock lk(g_mutex);
     char buf[256];
     int  w = 0;
     for (int i = 0; i < g_scale_count && w < (int)sizeof(buf) - 8; ++i) {
@@ -778,7 +778,7 @@ static seq::MenuListView* TopMenuList() {
   return nullptr;
 }
 static void DoMenuJump(int index) {
-  std::lock_guard<std::mutex> lk(g_mutex);
+  AppLock lk(g_mutex);
   // Number keys jump within whichever menu surface is on top.
   if (auto* m = TopMenuList()) {
     m->JumpTo(index);
@@ -800,7 +800,7 @@ static void DoTapTempo() {
           std::chrono::steady_clock::now().time_since_epoch()).count());
   int before, after;
   {
-    std::lock_guard<std::mutex> lk(g_mutex);
+    AppLock lk(g_mutex);
     before = g_sequencer.bpm();
     after  = g_sequencer.Tap(now_ms);
     if (after != before && g_bpm_item) g_bpm_item->set_value(after);
@@ -881,7 +881,7 @@ static void RenderParamsWindow() {
   int  cv_source_idx, dig_in_idx, scale_idx, glide, euclid, euclid_rot, swing;
   int  cv_reach;
   {
-    std::lock_guard<std::mutex> lk(g_mutex);
+    AppLock lk(g_mutex);
     play_on       = g_run_item->value();
     cv_prob       = g_cv_prob_item->value();
     trig_prob     = g_trig_prob_item->value();
@@ -1000,27 +1000,27 @@ static void RenderParamsWindow() {
   ImGui::PushStyleColor(ImGuiCol_ButtonHovered, IM_COL32(180, 70, 70, 255));
   ImGui::PushStyleColor(ImGuiCol_ButtonActive,  IM_COL32(110, 40, 40, 255));
   if (ImGui::Button("Clear CV", ImVec2(140, 0))) {
-    std::lock_guard<std::mutex> lk(g_mutex);
+    AppLock lk(g_mutex);
     ActionClearCv(nullptr);
   }
   ImGui::SameLine();
   if (ImGui::Button("Clear Trig", ImVec2(140, 0))) {
-    std::lock_guard<std::mutex> lk(g_mutex);
+    AppLock lk(g_mutex);
     ActionClearTriggers(nullptr);
   }
   ImGui::PopStyleColor(3);
   if (ImGui::Button("Rotate Back", ImVec2(140, 0))) {
-    std::lock_guard<std::mutex> lk(g_mutex);
+    AppLock lk(g_mutex);
     ActionRotateBack(nullptr);
   }
   ImGui::SameLine();
   if (ImGui::Button("Rotate Fwd", ImVec2(140, 0))) {
-    std::lock_guard<std::mutex> lk(g_mutex);
+    AppLock lk(g_mutex);
     ActionRotateFwd(nullptr);
   }
 
   if (changed) {
-    std::lock_guard<std::mutex> lk(g_mutex);
+    AppLock lk(g_mutex);
     g_run_item       ->set_value(play_on);
     g_scale_item     ->set_selected_index(scale_idx);
     g_cv_prob_item   ->set_value(cv_prob);
@@ -1139,7 +1139,7 @@ static void OnKey(GLFWwindow* win, int key, int /*sc*/, int action, int /*mods*/
     case GLFW_KEY_S:
       // Toggle clock source Ext <-> Int.
       if (action == GLFW_PRESS) {
-        std::lock_guard<std::mutex> lk(g_mutex);
+        AppLock lk(g_mutex);
         if (g_clock_src_item) {
           g_clock_src_item->set_selected_index(
               g_clock_src_item->selected_index() == 1 ? 0 : 1);
@@ -1375,7 +1375,7 @@ int main() {
       if (ImGui::BeginMenu("Transport")) {
         bool playing = false;
         {
-          std::lock_guard<std::mutex> lk(g_mutex);
+          AppLock lk(g_mutex);
           if (g_run_item) playing = g_run_item->value();
         }
         if (ImGui::MenuItem(playing ? "Stop  (P)" : "Play  (P)")) DoTogglePlay();
@@ -1407,7 +1407,7 @@ int main() {
     // unsaved state.
     const auto now = std::chrono::steady_clock::now();
     if (now - last_save > std::chrono::milliseconds(500)) {
-      std::lock_guard<std::mutex> lk(g_mutex);
+      AppLock lk(g_mutex);
       SaveStateLocked();
       last_save = now;
     }
@@ -1418,7 +1418,7 @@ int main() {
 
   // Final save before tearing down — covers last-second edits.
   {
-    std::lock_guard<std::mutex> lk(g_mutex);
+    AppLock lk(g_mutex);
     SaveStateLocked();
   }
 

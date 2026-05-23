@@ -6,7 +6,7 @@
 #include "Scales.h"
 #include "FakeOled.h"
 
-std::mutex             g_mutex;
+AppMutex               g_mutex;
 seq::Sequencer         g_sequencer;
 seq::VoiceParams       g_vparams[seq::Sequencer::kVoiceCount];
 std::atomic<int>       g_active_voice{0};
@@ -1284,19 +1284,19 @@ void MainMenuJumpTo(int idx)   { g_main_view.JumpTo(idx); }
 //  "Encoder & Inputs" ImGui window's clickable buttons.
 // ============================================================
 void DoEncoderRotate(int delta) {
-  std::lock_guard<std::mutex> lk(g_mutex);
+  AppLock lk(g_mutex);
   g_views.OnRotate(delta);
 }
 void DoEncoderPress() {
-  std::lock_guard<std::mutex> lk(g_mutex);
+  AppLock lk(g_mutex);
   g_views.OnPress();
 }
 void DoEncoderLongPress() {
-  std::lock_guard<std::mutex> lk(g_mutex);
+  AppLock lk(g_mutex);
   g_views.OnLongPress();
 }
 void DoCyclePlaybackLayout() {
-  std::lock_guard<std::mutex> lk(g_mutex);
+  AppLock lk(g_mutex);
   CyclePlaybackLayout();
 }
 
@@ -1304,7 +1304,7 @@ void DoCyclePlaybackLayout() {
 // flashes a "VOICE n" overlay.
 void DoSetVoice(int v) {
   if (v < 0 || v >= seq::Sequencer::kVoiceCount) return;
-  std::lock_guard<std::mutex> lk(g_mutex);
+  AppLock lk(g_mutex);
   if (v == g_active_voice.load()) return;
   g_active_voice.store(v);
   if (g_voice_item) g_voice_item->set_selected_index(v);
@@ -1321,7 +1321,7 @@ void DoCycleVoice() {
 // also fires OnMenuCommit so the engine and all other surfaces see the
 // change. Bound to P key + big PLAY/STOP banner button.
 void DoTogglePlay() {
-  std::lock_guard<std::mutex> lk(g_mutex);
+  AppLock lk(g_mutex);
   if (g_run_item) {
     g_run_item->set_value(!g_run_item->value());
     OnMenuCommit(nullptr);
@@ -1331,15 +1331,15 @@ void DoTogglePlay() {
 // to get into the menu. These helpers manipulate the view stack
 // directly so a mouse-driven user can jump anywhere in one click.
 void DoGoHome() {
-  std::lock_guard<std::mutex> lk(g_mutex);
+  AppLock lk(g_mutex);
   while (g_views.can_pop()) g_views.Pop();   // pop to PlaybackView (depth 1)
 }
 void DoOpenMainMenu() {
-  std::lock_guard<std::mutex> lk(g_mutex);
+  AppLock lk(g_mutex);
   OpenMainMenu();
 }
 void DoOpenSubmenu(seq::MenuListView* sub) {
-  std::lock_guard<std::mutex> lk(g_mutex);
+  AppLock lk(g_mutex);
   OpenMainMenu();
   g_views.Push(sub);
 }
