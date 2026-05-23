@@ -28,6 +28,8 @@
 #include "Buttons.h"
 #include "Ssd1306.h"
 
+#include <cstdio>
+
 namespace {
 constexpr uint   kI2cBaud  = 400 * 1000;
 constexpr uint   kSdaPin   = 4;
@@ -37,6 +39,20 @@ constexpr uint8_t kOledAddr = 0x3C;
 constexpr uint32_t kFrameIntervalMs = 33;   // ~30 fps OLED refresh
 
 Ssd1306* g_drv = nullptr;
+
+// Tagged log macro — every line goes out USB-CDC as
+// "[TAG] message\n", grep-friendly. Disable by defining NLOG.
+#ifdef NLOG
+  #define LOG(tag, ...) ((void)0)
+#else
+  #define LOG(tag, ...) do { \
+      std::printf("[" tag "] "); std::printf(__VA_ARGS__); std::printf("\n"); \
+    } while (0)
+#endif
+
+constexpr const char* kButtonName[Buttons::Count] = {
+  "Up", "Down", "Click", "Back", "Play", "Tap", "Voice"
+};
 }  // namespace
 
 // ===== Per-host App contract impls ========================================
@@ -66,6 +82,7 @@ static void DoTapTempo() {
 }
 
 static void OnButton(Buttons::Id id) {
+  LOG("BTN", "%s", (id < Buttons::Count) ? kButtonName[id] : "?");
   switch (id) {
     case Buttons::Up:    DoEncoderRotate(+1);  break;
     case Buttons::Down:  DoEncoderRotate(-1);  break;
@@ -82,27 +99,44 @@ static void OnButton(Buttons::Id id) {
 
 int main() {
   stdio_init_all();
+  // Unbuffered USB-CDC so short LOG lines reach the host immediately
+  // instead of sitting in the stdio buffer until something else flushes.
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
+
   gpio_init(PICO_DEFAULT_LED_PIN);
   gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);
 
+  // Settle window for the SSD1306 to come up after VCC stabilises and
+  // for the host USB-CDC enumerator to attach (so the boot LOGs aren't
+  // lost before the serial port is even open).
+  sleep_ms(500);
+  LOG("BOOT", "seq_firmware — first light");
+
   // I2C bus + SSD1306.
+  LOG("BOOT", "i2c0 init: SDA=%u SCL=%u %u Hz", kSdaPin, kSclPin, kI2cBaud);
   i2c_init(i2c0, kI2cBaud);
   gpio_set_function(kSdaPin, GPIO_FUNC_I2C);
   gpio_set_function(kSclPin, GPIO_FUNC_I2C);
   gpio_pull_up(kSdaPin);
   gpio_pull_up(kSclPin);
+  // Per SSD1306 datasheet: ~100 ms after VCC stable before commands.
+  sleep_ms(100);
+  LOG("BOOT", "ssd1306 init @ 0x%02X", kOledAddr);
   Ssd1306 oled_drv(i2c0, kOledAddr);
   oled_drv.Init();
   g_drv = &oled_drv;
 
   // Buttons.
+  LOG("BOOT", "buttons init: GPIO 6..12");
   Buttons buttons;
   buttons.Init(&OnButton);
 
   // Build the menu — constructs every item, populates the category
   // arrays, runs the initial OnMenuCommit dance, and pushes the
   // PlaybackView onto g_views as the root.
+  LOG("BOOT", "App::BuildMenu");
   BuildMenu();
+  LOG("BOOT", "ready — entering main loop");
 
   // Main loop — Tick the engine every iteration, redraw the OLED at
   // ~30 fps. The internal clock generator runs inside Tick(), so an
