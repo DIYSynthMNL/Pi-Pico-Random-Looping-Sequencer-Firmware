@@ -14,10 +14,12 @@
 #include <atomic>
 #include <cstdint>
 #include <mutex>
+#include <vector>
 #include "Voice.h"
 #include "Sequencer.h"
 #include "FakeOled.h"
 #include "Scales.h"
+#include "Menu.h"
 
 // ============================================================
 //  Shared state — owned by App, referenced from every host
@@ -89,3 +91,137 @@ void DacToNoteName(uint16_t dac, char* out, int cap);
 // then re-apply g_sparams via Sequencer::SetParams. Caller holds
 // g_mutex.
 void RebuildScale_locked();
+
+// ============================================================
+//  Menu labels — shared option tables for GridSelectItem / etc.
+// ============================================================
+
+inline constexpr const char*  kCvSourceNames[]   = { "Normal", "Test", "Tuning" };
+inline constexpr int          kCvSourceCount     = 3;
+
+inline constexpr const char*  kDigInModeNames[]  = { "None", "Reset", "RunStop", "Freeze" };
+inline constexpr int          kDigInModeCount    = 4;
+
+inline constexpr const char*  kStepDirNames[]    = { "Fwd", "Rev", "Pend", "Rand" };
+inline constexpr int          kStepDirCount      = 4;
+
+inline constexpr const char*  kClockSrcNames[]   = { "Ext", "Int" };
+inline constexpr int          kClockSrcCount     = 2;
+
+inline constexpr const char*  kFontNames[]       = { "Classic", "Spleen", "X11", "ProFont" };
+inline constexpr int          kFontCount         = 4;
+
+inline constexpr const char*  kVoiceNames[]      = { "V1", "V2", "V3", "V4" };
+inline constexpr int          kVoiceCount        = seq::Sequencer::kVoiceCount;
+
+// Step rate options — each maps to a (divider, multiplier) pair the
+// engine reads. Internally / and x express the same period × div / mult
+// math; the menu shows the friendlier label.
+inline constexpr const char*  kStepRateNames[]   = {
+  "/8", "/4", "/2", "x1", "x2", "x3", "x4", "x6", "x8"
+};
+inline constexpr int          kStepRateCount     = 9;
+inline constexpr int          kStepRateDefault   = 3;   // "x1"
+struct StepRateMapping { int div; int mult; };
+inline constexpr StepRateMapping kStepRateMap[kStepRateCount] = {
+  {8, 1}, {4, 1}, {2, 1},        // /8 /4 /2
+  {1, 1},                         // x1 (default)
+  {1, 2}, {1, 3}, {1, 4},        // x2 x3 x4
+  {1, 6}, {1, 8},                // x6 x8 (triplet 16 / 32nd)
+};
+
+// ============================================================
+//  Menu items + view stack
+// ============================================================
+
+extern std::vector<const char*>     g_scale_names;
+extern seq::ViewStack               g_views;
+extern seq::MenuListView            g_clock_menu;
+extern seq::MenuListView            g_pitch_menu;
+extern seq::MenuListView            g_rhythm_menu;
+extern seq::MenuListView            g_actions_menu;
+extern seq::MenuListView            g_settings_menu;
+
+// Category-menu title strings — rebuilt with the active voice so the
+// menu header always shows which voice you're editing. SetTitle stores
+// the pointer; rewriting the buffer updates the header in place.
+extern char g_menu_title[5][24];
+
+extern seq::SingleSelectItem*       g_scale_item;
+extern seq::NumericalItem*          g_cv_prob_item;
+extern seq::NumericalItem*          g_trig_prob_item;
+extern seq::NumericalItem*          g_trig_length_item;
+extern seq::NumericalItem*          g_steps_item;
+extern seq::NumericalItem*          g_octaves_item;
+extern seq::NumericalItem*          g_start_note_item;
+extern seq::NumericalItem*          g_glide_item;
+extern seq::NumericalItem*          g_cv_reach_item;
+extern seq::NumericalItem*          g_euclid_item;
+extern seq::NumericalItem*          g_euclid_rot_item;
+extern seq::NumericalItem*          g_swing_item;
+extern seq::StepLockItem*           g_cv_lock_item;
+extern seq::StepLockItem*           g_trig_lock_item;
+extern seq::GridSelectItem*         g_step_rate_item;
+extern seq::ActionItem*             g_clear_cv_item;
+extern seq::ActionItem*             g_clear_trig_item;
+extern seq::ActionItem*             g_rotate_fwd_item;
+extern seq::ActionItem*             g_rotate_back_item;
+extern seq::ToggleItem*             g_run_item;
+extern seq::GridSelectItem*         g_cv_source_item;
+extern seq::GridSelectItem*         g_dig_in_item;
+extern seq::GridSelectItem*         g_step_dir_item;
+extern seq::GridSelectItem*         g_clock_src_item;
+extern seq::NumericalItem*          g_bpm_item;
+extern seq::GridSelectItem*         g_font_item;
+extern seq::GridSelectItem*         g_voice_item;
+
+extern seq::BackItem                g_back_item;
+extern seq::SectionHeaderItem       g_global_header;
+extern seq::SectionHeaderItem       g_voice_header;
+
+extern std::vector<seq::MenuItem*>  g_clock_items;
+extern std::vector<seq::MenuItem*>  g_pitch_items;
+extern std::vector<seq::MenuItem*>  g_rhythm_items;
+extern std::vector<seq::MenuItem*>  g_actions_items;
+extern std::vector<seq::MenuItem*>  g_settings_items;
+
+// True while BuildMenu / LoadState are doing their startup dance, so
+// hosts can suppress persistence writes during the burst of OnMenuCommit
+// calls that fire before the engine is fully initialised.
+extern bool g_state_loading;
+
+// ============================================================
+//  App helpers
+// ============================================================
+
+// Rebuild the category-menu header strings to reflect the active voice
+// (e.g. "Main > Clock      V2").
+void UpdateMenuTitles();
+
+// Repopulate every per-voice menu item from g_vparams[active], used
+// after the active-voice selector changes. Item setters don't fire the
+// commit callback, so this won't recurse.
+void LoadMenuItemsFromActiveVoice();
+
+// One-shot actions wired to the Clear / Rotate menu items. Caller
+// holds g_mutex (the menu OnPress path runs under lock).
+void ActionClearCv(void* user);
+void ActionClearTriggers(void* user);
+void ActionRotateFwd(void* user);
+void ActionRotateBack(void* user);
+
+// The shared menu-commit callback — syncs every menu item into the
+// engine, handles the voice-switch case, then asks the host to
+// persist. Bound to every category menu's SetCommitCallback.
+void OnMenuCommit(void* user);
+
+// Build the menu hierarchy: construct items, populate item arrays,
+// SetTitle / SetItems / SetCommitCallback, then push an initial
+// OnMenuCommit + LoadStateLocked. Does NOT push any view onto g_views;
+// the host pushes its own root playback view after calling this.
+void BuildMenu();
+
+// Host-provided persistence. The sim writes a text file; the firmware
+// will use the Pico's onboard flash. Both called under g_mutex.
+void SaveStateLocked();
+void LoadStateLocked();

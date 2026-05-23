@@ -110,120 +110,8 @@ std::atomic<bool>     g_voice_trig[seq::Sequencer::kVoiceCount]     = {};
 // a 4-voice pattern.
 std::atomic<bool>     g_voice_mute[seq::Sequencer::kVoiceCount]     = {};
 
-// CV source labels — index = enum value.
-constexpr const char*  kCvSourceNames[]   = { "Normal", "Test", "Tuning" };
-constexpr int          kCvSourceCount     = 3;
-
-// DigitalInMode labels — index = enum value (matches seq::DigitalInMode).
-constexpr const char*  kDigInModeNames[]  = { "None", "Reset", "RunStop", "Freeze" };
-constexpr int          kDigInModeCount    = 4;
-
-// StepDirection labels — index = enum value (matches seq::StepDirection).
-constexpr const char*  kStepDirNames[]    = { "Fwd", "Rev", "Pend", "Rand" };
-constexpr int          kStepDirCount      = 4;
-
-// Clock source labels — index 0 = external, 1 = internal.
-constexpr const char*  kClockSrcNames[]   = { "Ext", "Int" };
-constexpr int          kClockSrcCount     = 2;
-
-// OLED font labels — index = seq::FontId value.
-constexpr const char*  kFontNames[]       = { "Classic", "Spleen", "X11", "ProFont" };
-constexpr int          kFontCount         = 4;
-
-// Active-voice selector labels — index = voice number (#45 polyphony).
-constexpr const char*  kVoiceNames[]      = { "V1", "V2", "V3", "V4" };
-constexpr int          kVoiceCount        = seq::Sequencer::kVoiceCount;
-
-
-// Step rate options — how long each step is relative to the incoming
-// clock. Replaces the v0.8 "ClkDiv" / "ClkMult" pair. Internally maps
-// to (divider, multiplier) — the engine still uses those fields but
-// users never see them as separate numbers.
-constexpr const char*  kStepRateNames[]   = {
-  "/8", "/4", "/2", "x1", "x2", "x3", "x4", "x6", "x8"
-};
-constexpr int          kStepRateCount     = 9;
-constexpr int          kStepRateDefault   = 3;   // "x1"
-struct StepRateMapping { int div; int mult; };
-constexpr StepRateMapping kStepRateMap[kStepRateCount] = {
-  {8, 1}, {4, 1}, {2, 1},        // /8 /4 /2
-  {1, 1},                         // x1 (default)
-  {1, 2}, {1, 3}, {1, 4},        // x2 x3 x4
-  {1, 6}, {1, 8},                // x6 x8 (triplet 16 / 32nd)
-};
-
-// Menu items + view stack — hierarchical now.
-//
-//   PlaybackView  (root, depth 1)
-//     └─ g_main_menu      (depth 2)
-//         ├─ Run                       (toggle, inline)
-//         ├─ CLOCK >  → g_clock_menu   (depth 3)
-//         ├─ PITCH >  → g_pitch_menu   (depth 3)
-//         ├─ RHYTHM > → g_rhythm_menu  (depth 3)
-//         └─ ACTIONS> → g_actions_menu (depth 3)
-//
-// Long-press pops at every level (PlaybackView at depth 1 cycles its
-// layout instead). The encoder's number-key shortcuts (1-9) jump within
-// whichever MenuListView happens to be on top.
-std::vector<const char*>  g_scale_names;
-seq::ViewStack            g_views;
-seq::MenuListView         g_clock_menu;
-seq::MenuListView         g_pitch_menu;
-seq::MenuListView         g_rhythm_menu;
-seq::MenuListView         g_actions_menu;
-seq::MenuListView         g_settings_menu;
-
-// Category-menu title strings — rebuilt with the active voice so the
-// menu header always shows which voice you're editing (even when the
-// "Voice" selector row has scrolled off). SetTitle stores the pointer,
-// so rewriting these buffers in place updates the header live.
-char g_menu_title[5][24] = {};
-
-seq::SingleSelectItem*    g_scale_item        = nullptr;
-seq::NumericalItem*       g_cv_prob_item      = nullptr;
-seq::NumericalItem*       g_trig_prob_item    = nullptr;
-seq::NumericalItem*       g_trig_length_item  = nullptr;
-seq::NumericalItem*       g_steps_item        = nullptr;
-seq::NumericalItem*       g_octaves_item      = nullptr;
-seq::NumericalItem*       g_start_note_item   = nullptr;
-seq::NumericalItem*       g_glide_item        = nullptr;  // #36 glide
-seq::NumericalItem*       g_cv_reach_item     = nullptr;  // #41 CV reach
-seq::NumericalItem*       g_euclid_item       = nullptr;  // #37 euclid pulses
-seq::NumericalItem*       g_euclid_rot_item   = nullptr;  // #37 euclid rotate
-seq::NumericalItem*       g_swing_item        = nullptr;  // #39 swing
-seq::StepLockItem*        g_cv_lock_item      = nullptr;  // #40 per-step CV lock
-seq::StepLockItem*        g_trig_lock_item    = nullptr;  // #40 per-step trig lock
-// Replaced ClkDiv + ClkMult with a single Step rate, rendered as a
-// 3x3 grid on the OLED.
-seq::GridSelectItem*      g_step_rate_item    = nullptr;
-seq::ActionItem*          g_clear_cv_item     = nullptr;  // audit 2a
-seq::ActionItem*          g_clear_trig_item   = nullptr;  // audit 2a
-seq::ActionItem*          g_rotate_fwd_item   = nullptr;  // #44 pattern rotate
-seq::ActionItem*          g_rotate_back_item  = nullptr;  // #44 pattern rotate
-seq::ToggleItem*          g_run_item          = nullptr;  // audit 2f
-seq::GridSelectItem*      g_cv_source_item    = nullptr;
-seq::GridSelectItem*      g_dig_in_item       = nullptr;  // audit 2e
-seq::GridSelectItem*      g_step_dir_item     = nullptr;
-seq::GridSelectItem*      g_clock_src_item    = nullptr;  // #43 Ext/Int clock
-seq::NumericalItem*       g_bpm_item          = nullptr;  // #43 internal BPM
-seq::GridSelectItem*      g_font_item         = nullptr;  // Settings: OLED font
-seq::GridSelectItem*      g_voice_item        = nullptr;  // #45 active voice 1-4
-
-// Stateless — one shared instance for every submenu's "< Back" row.
-seq::BackItem             g_back_item;
-
-// Section dividers shared across the category menus — "GLOBAL" for
-// module-wide params, "VOICE" for per-voice ones. The voice number
-// isn't repeated here — the "Voice" selector row just above owns it.
-seq::SectionHeaderItem    g_global_header{"GLOBAL"};
-seq::SectionHeaderItem    g_voice_header{"VOICE"};
-
-// Item arrays per menu (must outlive the MenuListViews).
-std::vector<seq::MenuItem*> g_clock_items;
-std::vector<seq::MenuItem*> g_pitch_items;
-std::vector<seq::MenuItem*> g_rhythm_items;
-std::vector<seq::MenuItem*> g_actions_items;
-std::vector<seq::MenuItem*> g_settings_items;
+// Constants, menu item globals, view stack, menus, and item vectors
+// live in App.h / App.cpp — they're shared with the firmware host.
 
 // Sim-only: fire a single digital-in rising/falling edge on the
 // Sequencer when the user presses D. Matches the manual-pulse pattern.
@@ -264,43 +152,6 @@ uint32_t NowMs() {
   return static_cast<uint32_t>(
       std::chrono::duration_cast<std::chrono::milliseconds>(
           std::chrono::steady_clock::now().time_since_epoch()).count());
-}
-// MainMenuView::OnPress toggles g_run_item directly (it's already
-// under the mutex from DoEncoderPress) and then fires OnMenuCommit
-// to sync into engine params — declared below, used above.
-static void OnMenuCommit(void*);
-
-// Persistence helpers — defined further down so they can reference
-// PlaybackView / Voice / etc., but forward-declared here because
-// OnMenuCommit calls SaveStateLocked.
-static void SaveStateLocked();
-static void LoadStateLocked();
-// Defined with OnMenuCommit; LoadStateLocked calls it to point the menu
-// items at the restored active voice.
-static void LoadMenuItemsFromActiveVoice();
-
-// Suppressed during BuildMenu's startup sequence so the first
-// OnMenuCommit doesn't write a half-initialised state to disk.
-static bool g_state_loading = false;
-
-
-// ============================================================
-//  One-shot actions (audit 2a)
-// ============================================================
-// Called by the corresponding ActionItem when pressed in the menu. The
-// caller already holds g_mutex (the menu OnPress path runs under lock),
-// so these touch engine state directly.
-static void ActionClearCv(void* /*user*/) {
-  g_sequencer.voice(g_active_voice.load()).ClearCv(g_scale, g_scale_count);
-}
-static void ActionClearTriggers(void* /*user*/) {
-  g_sequencer.voice(g_active_voice.load()).ClearTriggers();
-}
-static void ActionRotateFwd(void* /*user*/) {
-  g_sequencer.voice(g_active_voice.load()).RotatePattern(+1);
-}
-static void ActionRotateBack(void* /*user*/) {
-  g_sequencer.voice(g_active_voice.load()).RotatePattern(-1);
 }
 
 // Tight proportional text rendering — advances by each glyph's actual
@@ -1060,7 +911,7 @@ PlaybackView g_playback_view;
 static constexpr const char* kStatePath    = "./playground.state";
 static constexpr const char* kStateTmpPath = "./playground.state.tmp";
 
-static void SaveStateLocked() {
+void SaveStateLocked() {
   if (g_state_loading) return;   // skip during BuildMenu's setup
   std::FILE* f = std::fopen(kStateTmpPath, "w");
   if (!f) return;
@@ -1130,7 +981,7 @@ static void SaveStateLocked() {
   std::rename(kStateTmpPath, kStatePath);
 }
 
-static void LoadStateLocked() {
+void LoadStateLocked() {
   std::FILE* f = std::fopen(kStatePath, "r");
   if (!f) return;
   char line[2048];
@@ -1392,290 +1243,6 @@ class MainMenuView : public seq::View {
 MainMenuView g_main_view;
 static seq::View* MainView() { return &g_main_view; }
 
-// ============================================================
-//  Active-voice menu helpers (#45 polyphony)
-// ============================================================
-// Repopulate every per-voice menu item from the active voice's stored
-// params. Called after the active-voice selector changes so the menu
-// reflects the voice just switched to. Item setters don't fire the
-// commit callback, so this doesn't recurse into OnMenuCommit.
-// Rebuild the category-menu header strings so each shows the active
-// voice, e.g. "Main > Clock      V2".
-static void UpdateMenuTitles() {
-  static const char* kBase[5] = {
-    "Main > Clock", "Main > Pitch", "Main > Rhythm",
-    "Main > Actions", "Main > Settings",
-  };
-  const int v = g_active_voice.load() + 1;
-  for (int m = 0; m < 5; ++m)
-    std::snprintf(g_menu_title[m], sizeof(g_menu_title[m]),
-                  "%-17s V%d", kBase[m], v);
-}
-
-static void LoadMenuItemsFromActiveVoice() {
-  UpdateMenuTitles();
-  const seq::VoiceParams& vp = g_vparams[g_active_voice.load()];
-  g_cv_prob_item    ->set_value(vp.cv_change_pct);
-  g_trig_prob_item  ->set_value(vp.trig_change_pct);
-  g_trig_length_item->set_value(vp.trig_length_pct);
-  g_steps_item      ->set_value(vp.number_of_steps);
-  g_glide_item      ->set_value(vp.glide_pct);
-  g_euclid_item     ->set_value(vp.euclid_pulses);
-  g_euclid_rot_item ->set_value(vp.euclid_rotate);
-  g_cv_reach_item   ->set_value(vp.cv_reach);
-  g_cv_source_item  ->set_selected_index(static_cast<int>(vp.cv_source));
-  g_step_dir_item   ->set_selected_index(static_cast<int>(vp.step_direction));
-  g_cv_lock_item    ->set_mask(vp.cv_lock_mask);
-  g_trig_lock_item  ->set_mask(vp.trig_lock_mask);
-  // Step rate is stored as (divider, multiplier) — reverse-map to the
-  // grid index. Falls back to x1 if no exact pair matches.
-  int rate_idx = kStepRateDefault;
-  for (int i = 0; i < kStepRateCount; ++i) {
-    if (kStepRateMap[i].div  == vp.clock_divider &&
-        kStepRateMap[i].mult == vp.clock_multiplier) { rate_idx = i; break; }
-  }
-  g_step_rate_item->set_selected_index(rate_idx);
-}
-
-// ============================================================
-//  Menu commit callback — sync menu items into engine params
-// ============================================================
-static void OnMenuCommit(void* /*user*/) {
-  // Voice-switch detection: when the active-voice selector changes the
-  // per-voice items still hold the *old* voice's values — so don't
-  // write them anywhere; switch and reload the items from the newly
-  // selected voice's stored params instead.
-  const int sel_voice = g_voice_item ? g_voice_item->selected_index() : 0;
-  if (sel_voice != g_active_voice.load()) {
-    g_active_voice.store(sel_voice);
-    LoadMenuItemsFromActiveVoice();
-  } else {
-    // Normal commit — write the per-voice items into the active voice.
-    const int av = g_active_voice.load();
-    g_vparams[av].cv_change_pct      = g_cv_prob_item->value();
-    g_vparams[av].trig_change_pct    = g_trig_prob_item->value();
-    g_vparams[av].trig_length_pct    = g_trig_length_item->value();
-    g_vparams[av].number_of_steps    = g_steps_item->value();
-    {
-      const int rate_idx = g_step_rate_item->selected_index();
-      const auto& m = kStepRateMap[
-          (rate_idx >= 0 && rate_idx < kStepRateCount) ? rate_idx : kStepRateDefault];
-      g_vparams[av].clock_divider    = m.div;
-      g_vparams[av].clock_multiplier = m.mult;
-    }
-    g_vparams[av].cv_source          = static_cast<seq::CvSource>(
-        g_cv_source_item->selected_index());
-    g_vparams[av].step_direction     = static_cast<seq::StepDirection>(
-        g_step_dir_item->selected_index());
-    g_vparams[av].glide_pct          = g_glide_item->value();
-    g_vparams[av].euclid_pulses      = g_euclid_item->value();
-    g_vparams[av].euclid_rotate      = g_euclid_rot_item->value();
-    g_vparams[av].cv_reach           = g_cv_reach_item->value();
-    g_vparams[av].cv_lock_mask       = g_cv_lock_item->mask();
-    g_vparams[av].trig_lock_mask     = g_trig_lock_item->mask();
-    g_sequencer.voice(av).SetParams(g_vparams[av]);
-  }
-
-  // Shared params — applied on every commit, voice switch or not.
-  g_scale_idx                  = g_scale_item->selected_index();
-  g_octaves                    = g_octaves_item->value();
-  g_starting_note              = g_start_note_item->value();
-  g_sparams.enabled            = g_run_item->value();
-  g_sparams.digital_in_mode    = static_cast<seq::DigitalInMode>(
-      g_dig_in_item->selected_index());
-  g_sparams.swing_pct          = g_swing_item->value();
-  g_sparams.clock_internal     = (g_clock_src_item->selected_index() == 1);
-  g_sparams.bpm                = g_bpm_item->value();
-
-  // Settings: apply the chosen OLED font globally.
-  if (g_font_item) {
-    const int fi = g_font_item->selected_index();
-    if (fi >= 0 && fi < static_cast<int>(seq::FontId::Count)) {
-      seq::FakeOled::SetFont(static_cast<seq::FontId>(fi));
-    }
-  }
-  RebuildScale_locked();   // also re-applies g_sparams via Sequencer::SetParams
-  SaveStateLocked();        // persist after every menu commit
-}
-
-// ============================================================
-//  Menu setup
-// ============================================================
-static void BuildMenu() {
-  g_scale_idx = seq::FindScaleIndex("major");
-  if (g_scale_idx < 0) g_scale_idx = 0;
-
-  g_scale_names.reserve(seq::kNumScales);
-  for (int i = 0; i < seq::kNumScales; ++i)
-    g_scale_names.push_back(seq::kScales[i].name);
-
-  g_run_item          = new seq::ToggleItem("Play", true);
-  g_scale_item        = new seq::SingleSelectItem(
-      "Scale", g_scale_names.data(), seq::kNumScales, g_scale_idx);
-  // Wire the scale section info — Scales.h provides ScaleSectionForIndex.
-  g_scale_item->SetSectionForIndex(&seq::ScaleSectionForIndex);
-  // Wire a per-scale preview that paints the 12 semitones of the scale
-  // as a tiny piano-roll bar — lit cell means "the scale contains this
-  // semitone." Helps the user "see" the scale's shape while browsing.
-  g_scale_item->SetPreviewFn([](int idx, seq::FakeOled& oled,
-                                int x, int y, int w, int h) {
-    if (idx < 0 || idx >= seq::kNumScales) return;
-    const seq::ScaleInterval& s = seq::kScales[idx];
-    bool in_scale[12] = {true};   // root is always present
-    int note = 0;
-    for (int i = 0; i < s.step_count; ++i) {
-      note = (note + s.steps[i]) % 12;
-      if (note >= 0 && note < 12) in_scale[note] = true;
-    }
-    // 12 columns spread evenly across the rect.
-    const int cell_w = w / 12;
-    for (int i = 0; i < 12; ++i) {
-      const int cx = x + i * cell_w;
-      if (in_scale[i]) {
-        oled.FillRect(cx + 1, y + 1, cell_w - 2, h - 2);
-      } else {
-        // single dim dot — slot exists but is not in scale
-        oled.Px(cx + cell_w / 2, y + h / 2, true);
-      }
-    }
-  });
-  g_cv_prob_item      = new seq::NumericalItem("CVProb",    0,  0, 100, 5);
-  g_trig_prob_item    = new seq::NumericalItem("TrigProb",  0,  0, 100, 5);
-  g_trig_length_item  = new seq::NumericalItem("TrgLngth%",50,  0, 100, 10);
-  g_steps_item        = new seq::NumericalItem("Steps",    16,
-                                               seq::kMinSteps,
-                                               seq::kMaxSteps, 1);
-  g_octaves_item      = new seq::NumericalItem("Octaves",   1,
-                                               seq::kMinOctaves,
-                                               seq::kMaxOctaves, 1);
-  g_start_note_item   = new seq::NumericalItem("Start note",0,  0, 36, 1);
-  g_glide_item        = new seq::NumericalItem("Glide%",    0,  0, 100, 5);
-  g_cv_reach_item     = new seq::NumericalItem("CV Reach",  4,  1,  24, 1);
-  g_step_rate_item    = new seq::GridSelectItem(
-      "Step rate", kStepRateNames, kStepRateCount, kStepRateDefault,
-      /*cols=*/3);
-  g_clear_cv_item     = new seq::ActionItem(
-      "Clear CV",   &ActionClearCv,       nullptr,
-      /*confirm=*/true, "Clear all CVs?");
-  g_clear_trig_item   = new seq::ActionItem(
-      "Clear Trig", &ActionClearTriggers, nullptr,
-      /*confirm=*/true, "Clear all trigs?");
-  // Rotate is trivially reversible (rotate back) — no confirm needed.
-  g_rotate_fwd_item   = new seq::ActionItem(
-      "Rotate Fwd",  &ActionRotateFwd,  nullptr);
-  g_rotate_back_item  = new seq::ActionItem(
-      "Rotate Back", &ActionRotateBack, nullptr);
-  g_cv_source_item    = new seq::GridSelectItem(
-      "CV Source", kCvSourceNames, kCvSourceCount, 0,
-      /*cols=*/3);
-  g_dig_in_item       = new seq::GridSelectItem(
-      "DigIn", kDigInModeNames, kDigInModeCount,
-      static_cast<int>(seq::DigitalInMode::Reset),
-      /*cols=*/2);
-  g_step_dir_item     = new seq::GridSelectItem(
-      "StepDir", kStepDirNames, kStepDirCount,
-      static_cast<int>(seq::StepDirection::Forward),
-      /*cols=*/2);
-  g_clock_src_item    = new seq::GridSelectItem(
-      "Clock Src", kClockSrcNames, kClockSrcCount, 0, /*cols=*/2);
-  g_bpm_item          = new seq::NumericalItem("BPM", 120, 20, 300, 1);
-  g_euclid_item       = new seq::NumericalItem("Euclid",  0, 0,
-                                               seq::kMaxSteps, 1);
-  g_euclid_rot_item   = new seq::NumericalItem("EuclRot", 0, 0,
-                                               seq::kMaxSteps - 1, 1);
-  g_swing_item        = new seq::NumericalItem("Swing%", 50, 0, 100, 1);
-  g_cv_lock_item      = new seq::StepLockItem("CV Lock");
-  g_trig_lock_item    = new seq::StepLockItem("Trig Lock");
-  g_font_item         = new seq::GridSelectItem(
-      "OLED Font", kFontNames, kFontCount,
-      static_cast<int>(seq::FakeOled::Font()),
-      /*cols=*/1);
-  // Active-voice selector — the per-voice menu items all edit whichever
-  // voice this picks. 4 cells in one row.
-  g_voice_item        = new seq::GridSelectItem(
-      "Voice", kVoiceNames, kVoiceCount, 0, /*cols=*/kVoiceCount);
-
-  // ---- Category submenus ----
-  // Each submenu opens with a "< Back" row so the navigation is
-  // discoverable (long-press still works as the shortcut).
-  // Menus grouped by domain: Clock = playhead structure & speed,
-  // Pitch = what note plays (incl. its randomization), Rhythm = when /
-  // whether / how-long a trigger fires (incl. its randomization).
-  // Back + the active-voice selector sit at the top of every category;
-  // then a GLOBAL section (module-wide params) and a VOICE section
-  // (per-voice params) divided by SectionHeaderItem rows, so it's
-  // always clear which params re-target when the voice is switched.
-  g_clock_items = {
-    &g_back_item, g_voice_item,
-    &g_global_header, g_clock_src_item, g_bpm_item, g_dig_in_item,
-    &g_voice_header,  g_steps_item, g_step_rate_item, g_step_dir_item,
-  };
-  g_pitch_items = {
-    &g_back_item, g_voice_item,
-    &g_global_header, g_scale_item, g_octaves_item, g_start_note_item,
-    &g_voice_header,  g_glide_item, g_cv_prob_item, g_cv_reach_item,
-    g_cv_lock_item,
-  };
-  g_rhythm_items = {
-    &g_back_item, g_voice_item,
-    &g_global_header, g_swing_item,
-    &g_voice_header,  g_euclid_item, g_euclid_rot_item,
-    g_trig_prob_item, g_trig_length_item, g_trig_lock_item,
-  };
-  g_actions_items = {
-    &g_back_item, g_voice_item,
-    &g_voice_header, g_clear_cv_item, g_clear_trig_item,
-    g_rotate_fwd_item, g_rotate_back_item,
-  };
-  g_settings_items = {
-    &g_back_item, g_voice_item,
-    &g_global_header, g_font_item,
-    &g_voice_header,  g_cv_source_item,
-  };
-  // Breadcrumb titles so the user knows where they are in the hierarchy.
-  UpdateMenuTitles();
-  g_clock_menu   .SetTitle(g_menu_title[0]);
-  g_pitch_menu   .SetTitle(g_menu_title[1]);
-  g_rhythm_menu  .SetTitle(g_menu_title[2]);
-  g_actions_menu .SetTitle(g_menu_title[3]);
-  g_settings_menu.SetTitle(g_menu_title[4]);
-  g_clock_menu   .SetItems(g_clock_items.data(),    static_cast<int>(g_clock_items.size()));
-  g_pitch_menu   .SetItems(g_pitch_items.data(),    static_cast<int>(g_pitch_items.size()));
-  g_rhythm_menu   .SetItems(g_rhythm_items.data(),    static_cast<int>(g_rhythm_items.size()));
-  g_actions_menu .SetItems(g_actions_items.data(),  static_cast<int>(g_actions_items.size()));
-  g_settings_menu.SetItems(g_settings_items.data(), static_cast<int>(g_settings_items.size()));
-  // Same commit callback on every menu — any commit anywhere syncs all
-  // params into the engine.
-  g_clock_menu   .SetCommitCallback(&OnMenuCommit, nullptr);
-  g_pitch_menu   .SetCommitCallback(&OnMenuCommit, nullptr);
-  g_rhythm_menu   .SetCommitCallback(&OnMenuCommit, nullptr);
-  g_actions_menu .SetCommitCallback(&OnMenuCommit, nullptr);
-  g_settings_menu.SetCommitCallback(&OnMenuCommit, nullptr);
-
-  // Main menu doesn't use a MenuListView any more — it's rendered as
-  // a graphical MainMenuView (defined below, with a PLAY banner + 2x2
-  // category tiles). The MainMenuView pushes the per-category
-  // MenuListViews on tile press.
-
-  // PlaybackView is the bottom of the view stack — the OLED "home"
-  // screen. User clicks the encoder to push the menu on top of it,
-  // long-presses inside the menu to pop back here.
-  g_views.Push(&g_playback_view);
-
-  // BuildMenu does a few rounds of sync that we don't want to persist:
-  // the first OnMenuCommit runs before engine.Init populates voice
-  // sequences, and LoadStateLocked may overwrite values. Suppress
-  // SaveStateLocked while this dance happens; turn saves back on at
-  // the end so the next user edit / periodic tick captures everything.
-  g_state_loading = true;
-  OnMenuCommit(nullptr);
-  g_sequencer.Init();
-  // Restore any persisted state from a previous session.
-  LoadStateLocked();
-  // Re-commit so the engine sees the loaded menu values.
-  OnMenuCommit(nullptr);
-  g_state_loading = false;
-}
 
 // ============================================================
 //  Clock thread
@@ -2670,6 +2237,9 @@ static int AuditionCb(const void* /*input*/, void* output,
 // ============================================================
 int main() {
   BuildMenu();
+  // PlaybackView is the bottom of the view stack — the OLED "home"
+  // screen the sim host owns. (App::BuildMenu doesn't push views.)
+  g_views.Push(&g_playback_view);
 
   if (!glfwInit()) { std::fprintf(stderr, "glfwInit failed\n"); return 1; }
   glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
