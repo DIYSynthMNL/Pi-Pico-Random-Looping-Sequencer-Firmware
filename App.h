@@ -209,7 +209,6 @@ extern seq::GridSelectItem*         g_step_dir_item;
 extern seq::GridSelectItem*         g_clock_src_item;
 extern seq::NumericalItem*          g_bpm_item;
 extern seq::GridSelectItem*         g_font_item;
-extern seq::GridSelectItem*         g_voice_item;
 
 extern seq::BackItem                g_back_item;
 extern seq::SectionHeaderItem       g_global_header;

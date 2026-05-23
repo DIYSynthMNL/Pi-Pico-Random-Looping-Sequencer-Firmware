@@ -101,7 +101,6 @@ seq::GridSelectItem*         g_step_dir_item     = nullptr;
 seq::GridSelectItem*         g_clock_src_item    = nullptr;
 seq::NumericalItem*          g_bpm_item          = nullptr;
 seq::GridSelectItem*         g_font_item         = nullptr;
-seq::GridSelectItem*         g_voice_item        = nullptr;
 
 seq::BackItem                g_back_item;
 seq::SectionHeaderItem       g_global_header{"GLOBAL"};
@@ -135,14 +134,15 @@ void ActionRotateBack(void* /*user*/) {
 //  Active-voice menu helpers
 // ============================================================
 void UpdateMenuTitles() {
+  // Voice number lives in the title-bar right label now (via the
+  // Menu.h callback); the title text is just the breadcrumb.
   static const char* kBase[5] = {
     "Main > Clock", "Main > Pitch", "Main > Rhythm",
     "Main > Actions", "Main > Settings",
   };
-  const int v = g_active_voice.load() + 1;
   for (int m = 0; m < 5; ++m)
     std::snprintf(g_menu_title[m], sizeof(g_menu_title[m]),
-                  "%-17s V%d", kBase[m], v);
+                  "%s", kBase[m]);
 }
 
 void LoadMenuItemsFromActiveVoice() {
@@ -174,42 +174,35 @@ void LoadMenuItemsFromActiveVoice() {
 //  Menu commit callback — sync menu items into engine params
 // ============================================================
 void OnMenuCommit(void* /*user*/) {
-  // Voice-switch detection: when the active-voice selector changes the
-  // per-voice items still hold the *old* voice's values — so don't
-  // write them anywhere; switch and reload the items from the newly
-  // selected voice's stored params instead.
-  const int sel_voice = g_voice_item ? g_voice_item->selected_index() : 0;
-  if (sel_voice != g_active_voice.load()) {
-    g_active_voice.store(sel_voice);
-    LoadMenuItemsFromActiveVoice();
-  } else {
-    // Normal commit — write the per-voice items into the active voice.
-    const int av = g_active_voice.load();
-    g_vparams[av].cv_change_pct      = g_cv_prob_item->value();
-    g_vparams[av].trig_change_pct    = g_trig_prob_item->value();
-    g_vparams[av].trig_length_pct    = g_trig_length_item->value();
-    g_vparams[av].number_of_steps    = g_steps_item->value();
-    {
-      const int rate_idx = g_step_rate_item->selected_index();
-      const auto& m = kStepRateMap[
-          (rate_idx >= 0 && rate_idx < kStepRateCount) ? rate_idx : kStepRateDefault];
-      g_vparams[av].clock_divider    = m.div;
-      g_vparams[av].clock_multiplier = m.mult;
-    }
-    g_vparams[av].cv_source          = static_cast<seq::CvSource>(
-        g_cv_source_item->selected_index());
-    g_vparams[av].step_direction     = static_cast<seq::StepDirection>(
-        g_step_dir_item->selected_index());
-    g_vparams[av].glide_pct          = g_glide_item->value();
-    g_vparams[av].euclid_pulses      = g_euclid_item->value();
-    g_vparams[av].euclid_rotate      = g_euclid_rot_item->value();
-    g_vparams[av].cv_reach           = g_cv_reach_item->value();
-    g_vparams[av].cv_lock_mask       = g_cv_lock_item->mask();
-    g_vparams[av].trig_lock_mask     = g_trig_lock_item->mask();
-    g_sequencer.voice(av).SetParams(g_vparams[av]);
+  // Write the per-voice menu items into whichever voice is currently
+  // active. Voice switching is now handled by DoSetVoice (dedicated
+  // Voice button / Tab key), not through the menu — so OnMenuCommit
+  // doesn't need to detect a selector change.
+  const int av = g_active_voice.load();
+  g_vparams[av].cv_change_pct      = g_cv_prob_item->value();
+  g_vparams[av].trig_change_pct    = g_trig_prob_item->value();
+  g_vparams[av].trig_length_pct    = g_trig_length_item->value();
+  g_vparams[av].number_of_steps    = g_steps_item->value();
+  {
+    const int rate_idx = g_step_rate_item->selected_index();
+    const auto& m = kStepRateMap[
+        (rate_idx >= 0 && rate_idx < kStepRateCount) ? rate_idx : kStepRateDefault];
+    g_vparams[av].clock_divider    = m.div;
+    g_vparams[av].clock_multiplier = m.mult;
   }
+  g_vparams[av].cv_source          = static_cast<seq::CvSource>(
+      g_cv_source_item->selected_index());
+  g_vparams[av].step_direction     = static_cast<seq::StepDirection>(
+      g_step_dir_item->selected_index());
+  g_vparams[av].glide_pct          = g_glide_item->value();
+  g_vparams[av].euclid_pulses      = g_euclid_item->value();
+  g_vparams[av].euclid_rotate      = g_euclid_rot_item->value();
+  g_vparams[av].cv_reach           = g_cv_reach_item->value();
+  g_vparams[av].cv_lock_mask       = g_cv_lock_item->mask();
+  g_vparams[av].trig_lock_mask     = g_trig_lock_item->mask();
+  g_sequencer.voice(av).SetParams(g_vparams[av]);
 
-  // Shared params — applied on every commit, voice switch or not.
+  // Shared params — applied on every commit.
   g_scale_idx                  = g_scale_item->selected_index();
   g_octaves                    = g_octaves_item->value();
   g_starting_note              = g_start_note_item->value();
@@ -1110,7 +1103,19 @@ class PlaybackView : public seq::View {
 };
 
 PlaybackView g_playback_view;
+// Title-bar right label callback — returns "Vn" for the active voice.
+// Static buffer (single caller, single thread, never freed); the menu
+// library only dereferences this between calls.
+static const char* TitleRightLabel() {
+  static char buf[8];
+  std::snprintf(buf, sizeof(buf), "V%d", g_active_voice.load() + 1);
+  return buf;
+}
+
 void BuildMenu() {
+  // Wire the active-voice tag into every menu / edit-view title bar.
+  seq::g_title_right_label_fn = &TitleRightLabel;
+
   g_scale_idx = seq::FindScaleIndex("major");
   if (g_scale_idx < 0) g_scale_idx = 0;
 
@@ -1194,35 +1199,36 @@ void BuildMenu() {
       "OLED Font", kFontNames, kFontCount,
       static_cast<int>(seq::FakeOled::Font()),
       /*cols=*/1);
-  g_voice_item        = new seq::GridSelectItem(
-      "Voice", kVoiceNames, kVoiceCount, 0, /*cols=*/kVoiceCount);
 
-  // Back + the active-voice selector sit at the top of every category;
-  // then a GLOBAL section and a VOICE section divided by header rows.
+  // Each category opens with Back, then a GLOBAL section (module-wide
+  // params) and a VOICE section (per-voice params) divided by header
+  // rows. The active voice itself is shown right-aligned in every
+  // title bar (via the Menu.h title-right-label callback) and cycled
+  // via the dedicated Voice button — no in-menu voice selector row.
   g_clock_items = {
-    &g_back_item, g_voice_item,
+    &g_back_item,
     &g_global_header, g_clock_src_item, g_bpm_item, g_dig_in_item,
     &g_voice_header,  g_steps_item, g_step_rate_item, g_step_dir_item,
   };
   g_pitch_items = {
-    &g_back_item, g_voice_item,
+    &g_back_item,
     &g_global_header, g_scale_item, g_octaves_item, g_start_note_item,
     &g_voice_header,  g_glide_item, g_cv_prob_item, g_cv_reach_item,
     g_cv_lock_item,
   };
   g_rhythm_items = {
-    &g_back_item, g_voice_item,
+    &g_back_item,
     &g_global_header, g_swing_item,
     &g_voice_header,  g_euclid_item, g_euclid_rot_item,
     g_trig_prob_item, g_trig_length_item, g_trig_lock_item,
   };
   g_actions_items = {
-    &g_back_item, g_voice_item,
+    &g_back_item,
     &g_voice_header, g_clear_cv_item, g_clear_trig_item,
     g_rotate_fwd_item, g_rotate_back_item,
   };
   g_settings_items = {
-    &g_back_item, g_voice_item,
+    &g_back_item,
     &g_global_header, g_font_item,
     &g_voice_header,  g_cv_source_item,
   };
@@ -1307,7 +1313,6 @@ void DoSetVoice(int v) {
   AppLock lk(g_mutex);
   if (v == g_active_voice.load()) return;
   g_active_voice.store(v);
-  if (g_voice_item) g_voice_item->set_selected_index(v);
   LoadMenuItemsFromActiveVoice();
   g_voice_flash_until_ms.store(NowMs() + 900);
 }

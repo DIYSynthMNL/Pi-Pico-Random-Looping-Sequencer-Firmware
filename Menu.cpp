@@ -7,6 +7,11 @@
 
 namespace seq {
 
+// Title-bar right-side label callback — see Menu.h. Defaults to null
+// (no right-side text); the host sets it during BuildMenu if it wants
+// the active voice (or anything else) shown there.
+const char* (*g_title_right_label_fn)() = nullptr;
+
 namespace {
 // Local time helper — kept private to Menu.cpp so the menu library
 // doesn't take a dep on playground globals.
@@ -67,10 +72,19 @@ static const RowIcon& IconForKind(MenuItemKind k) {
 }
 
 // Filled title bar with inverted text — gives menu and edit-view headers
-// a solid presence instead of a flat hollow outline rect.
+// a solid presence instead of a flat hollow outline rect. Title text is
+// left-aligned; the host-provided right label (e.g. the active voice
+// tag) is drawn right-aligned, also inverted.
 static void DrawTitleBar(FakeOled& oled, const char* title) {
   oled.FillRect(0, 0, 128, 13, true);
   oled.Text(2, 3, title, false);
+  if (g_title_right_label_fn) {
+    const char* r = g_title_right_label_fn();
+    if (r && *r) {
+      const int w = static_cast<int>(std::strlen(r)) * 6;
+      oled.Text(128 - w - 2, 3, r, false);
+    }
+  }
 }
 }  // namespace
 

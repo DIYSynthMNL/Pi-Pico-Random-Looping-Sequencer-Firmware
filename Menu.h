@@ -99,6 +99,12 @@ enum class MenuItemKind : uint8_t {
   Header,         // non-selectable section divider (skipped by the cursor)
 };
 
+// Optional title-bar right-side label. If set by the host, every
+// MenuListView / edit-view title bar shows this string right-aligned
+// (the App layer uses it to keep the active voice visible on every
+// menu screen). Return nullptr / empty to omit.
+extern const char* (*g_title_right_label_fn)();
+
 class MenuItem {
  public:
   virtual ~MenuItem() = default;

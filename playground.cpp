@@ -359,7 +359,6 @@ void LoadStateLocked() {
   if (loaded_active < 0 || loaded_active >= seq::Sequencer::kVoiceCount)
     loaded_active = 0;
   g_active_voice.store(loaded_active);
-  if (g_voice_item) g_voice_item->set_selected_index(loaded_active);
   LoadMenuItemsFromActiveVoice();
 }
 
