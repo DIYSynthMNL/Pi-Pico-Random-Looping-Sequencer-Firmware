@@ -36,17 +36,25 @@ set(CMAKE_CXX_STANDARD 17)
 
 pico_sdk_init()
 
-# Phase 4 target: SSD1306 OLED first light + LED blink. Phases 5-6 will
-# add button polling and link the shared App + engine sources from the
-# repo root.
+# Phase 6 target: full sequencer firmware — links the shared App layer
+# and the engine sources from the repo root so the menu / playback /
+# polyphony / persistence behave identically to the sim.
 add_executable(seq_firmware
+  # Firmware host
   main.cpp
   Ssd1306.cpp
   Buttons.cpp
+  # Shared App layer (one copy of the menu + view + state code, with
+  # the sim's playground.cpp as the other host).
+  ../App.cpp
+  # Engine
+  ../Voice.cpp
+  ../Sequencer.cpp
+  ../Menu.cpp
 )
 
-# FakeOled.h (the framebuffer + drawing primitives the App layer fills)
-# lives at the repo root, alongside the rest of the engine.
+# Engine + App headers (Voice.h, Sequencer.h, Menu.h, Scales.h,
+# FakeOled.h, App.h) live at the repo root.
 target_include_directories(seq_firmware PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
 
 target_link_libraries(seq_firmware
