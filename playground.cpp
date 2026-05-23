@@ -53,7 +53,11 @@ namespace {
 std::mutex             g_mutex;          // guards Sequencer + Menu items + scale buffer
 
 seq::Sequencer         g_sequencer;
-seq::VoiceParams       g_vparams;        // mirror of voice(0) params
+// Per-voice mirror of each Voice's params — the menu's working copy,
+// one entry per voice. g_active_voice is the voice the menu currently
+// edits and the active-voice playback views / audition follow.
+seq::VoiceParams       g_vparams[seq::Sequencer::kVoiceCount];
+std::atomic<int>       g_active_voice{0};
 seq::SequencerParams   g_sparams;
 
 // Quantizer scale buffer the host owns.
@@ -83,6 +87,10 @@ std::atomic<uint32_t>  g_clock_edge_ms{0};// last clock-edge time — pulse blin
 std::atomic<bool>      g_armed{false};
 std::atomic<uint32_t>  g_arm_ms{0};       // host-ms when the transport armed
 
+// "VOICE n" overlay deadline — set when the active voice is cycled, so
+// the playback view flashes which voice is now selected.
+std::atomic<uint32_t>  g_voice_flash_until_ms{0};
+
 // Simulated DAC resolution — 12 (hardware-native) or 16 (sim-only, for
 // A/B-ing glide smoothness). The audition callback quantizes its
 // per-sample glide to this grid.
@@ -90,15 +98,20 @@ std::atomic<int>       g_dac_bits{12};
 uint16_t               g_disp_cv[seq::kMaxSteps]      = {0};
 uint8_t                g_disp_trig_grid[seq::kMaxSteps] = {0};
 
+// Per-voice display snapshots — the scalars/arrays above mirror only
+// the active voice; these hold all voices for the all-voices layout.
+// Written by the clock thread under g_mutex.
+int      g_disp_step_all[seq::Sequencer::kVoiceCount] = {0};
+uint8_t  g_disp_trig_grid_all[seq::Sequencer::kVoiceCount][seq::kMaxSteps] = {{0}};
+
 seq::FakeOled          g_oled;
 
 // ============================================================
-//  Audition — desktop-only synth voice
+//  Audition — desktop-only polyphonic synth
 // ============================================================
-// Reads voice(0).last_dac() + trig_active() via the existing display
-// atomics, drives a sine oscillator gated by an AR envelope. Lets you
-// *hear* what the engine is emitting without patching any external
-// hardware. Audio output via PortAudio at 48 kHz stereo.
+// One sine-plus-AR-envelope synth voice per engine voice, summed to a
+// stereo bus. Lets you *hear* the polyphony the engine is emitting
+// without patching external hardware. Audio via PortAudio, 48 kHz.
 constexpr int   kAudioSampleRate = 48000;
 constexpr float kTwoPi           = 6.28318530717958647692f;
 
@@ -108,24 +121,39 @@ std::atomic<float> g_audition_attack_ms{8.0f};
 std::atomic<float> g_audition_release_ms{300.0f};
 std::atomic<float> g_audition_pitch_semis{0.0f};  // global transpose, ±48 semitones
 
-// Audio-thread-only state (the audio thread is the only writer).
-float g_audio_phase     = 0.0f;
-float g_audio_env       = 0.0f;
-bool  g_audio_prev_trig = false;
-// Per-sample glide state. g_audio_cv is the live CV in 12-bit native
-// units; it lerps from _from to _to over _total samples. -1 = not yet
-// initialised (snap to the first step target).
-float    g_audio_cv          = -1.0f;
-float    g_audio_glide_from  = 0.0f;
-float    g_audio_glide_to    = 0.0f;
-uint32_t g_audio_glide_samp  = 0;
-uint32_t g_audio_glide_total = 0;
-uint16_t g_audio_last_target = 0xFFFF;
-float    g_audio_cvq         = -1.0e9f;   // last quantized CV (freq cache key)
-float    g_audio_phase_inc   = 0.0f;
-float    g_audio_last_pitch  = 0.0f;
 enum class EnvStage : uint8_t { Idle, Attack, Sustain, Release };
-EnvStage g_audio_env_stage = EnvStage::Idle;
+
+// One audition synth voice. Audio-thread-only state (the audio thread
+// is the only writer). cv is the live CV in 12-bit native units; it
+// lerps from glide_from to glide_to over glide_total samples. cv == -1
+// means not yet initialised (snap to the first step target).
+struct AudioVoice {
+  float    phase       = 0.0f;
+  float    env         = 0.0f;
+  bool     prev_trig   = false;
+  EnvStage env_stage   = EnvStage::Idle;
+  float    cv          = -1.0f;
+  float    glide_from  = 0.0f;
+  float    glide_to    = 0.0f;
+  uint32_t glide_samp  = 0;
+  uint32_t glide_total = 0;
+  uint16_t last_target = 0xFFFF;
+  float    cvq         = -1.0e9f;   // last quantized CV (freq cache key)
+  float    phase_inc   = 0.0f;
+};
+AudioVoice g_audio_voices[seq::Sequencer::kVoiceCount];
+float      g_audio_last_pitch = 0.0f;   // pitch transpose is global
+
+// Per-voice audio inputs — written by the clock thread, read lock-free
+// by the audio callback.
+std::atomic<uint16_t> g_voice_dac[seq::Sequencer::kVoiceCount]      = {};
+std::atomic<uint32_t> g_voice_glide_ms[seq::Sequencer::kVoiceCount] = {};
+std::atomic<bool>     g_voice_trig[seq::Sequencer::kVoiceCount]     = {};
+
+// Sim-only per-voice audition mute — silences that voice in the mix
+// without touching the engine, so you can solo voices while building
+// a 4-voice pattern.
+std::atomic<bool>     g_voice_mute[seq::Sequencer::kVoiceCount]     = {};
 
 // CV source labels — index = enum value.
 constexpr const char*  kCvSourceNames[]   = { "Normal", "Test", "Tuning" };
@@ -146,6 +174,10 @@ constexpr int          kClockSrcCount     = 2;
 // OLED font labels — index = seq::FontId value.
 constexpr const char*  kFontNames[]       = { "Classic", "Spleen", "X11", "ProFont" };
 constexpr int          kFontCount         = 4;
+
+// Active-voice selector labels — index = voice number (#45 polyphony).
+constexpr const char*  kVoiceNames[]      = { "V1", "V2", "V3", "V4" };
+constexpr int          kVoiceCount        = seq::Sequencer::kVoiceCount;
 
 
 // Step rate options — how long each step is relative to the incoming
@@ -186,6 +218,12 @@ seq::MenuListView         g_rhythm_menu;
 seq::MenuListView         g_actions_menu;
 seq::MenuListView         g_settings_menu;
 
+// Category-menu title strings — rebuilt with the active voice so the
+// menu header always shows which voice you're editing (even when the
+// "Voice" selector row has scrolled off). SetTitle stores the pointer,
+// so rewriting these buffers in place updates the header live.
+char g_menu_title[5][24] = {};
+
 seq::SingleSelectItem*    g_scale_item        = nullptr;
 seq::NumericalItem*       g_cv_prob_item      = nullptr;
 seq::NumericalItem*       g_trig_prob_item    = nullptr;
@@ -214,9 +252,16 @@ seq::GridSelectItem*      g_step_dir_item     = nullptr;
 seq::GridSelectItem*      g_clock_src_item    = nullptr;  // #43 Ext/Int clock
 seq::NumericalItem*       g_bpm_item          = nullptr;  // #43 internal BPM
 seq::GridSelectItem*      g_font_item         = nullptr;  // Settings: OLED font
+seq::GridSelectItem*      g_voice_item        = nullptr;  // #45 active voice 1-4
 
 // Stateless — one shared instance for every submenu's "< Back" row.
 seq::BackItem             g_back_item;
+
+// Section dividers shared across the category menus — "GLOBAL" for
+// module-wide params, "VOICE" for per-voice ones. The voice number
+// isn't repeated here — the "Voice" selector row just above owns it.
+seq::SectionHeaderItem    g_global_header{"GLOBAL"};
+seq::SectionHeaderItem    g_voice_header{"VOICE"};
 
 // Item arrays per menu (must outlive the MenuListViews).
 std::vector<seq::MenuItem*> g_clock_items;
@@ -249,6 +294,7 @@ std::atomic<uint32_t> g_tap_flash_until_ms_{0};
 //  their definitions appear below.
 // ============================================================
 static void DoCyclePlaybackLayout();
+static void DoCycleVoice();
 static void DoTogglePlay();
 static void DoTapTempo();
 
@@ -274,6 +320,9 @@ static void OnMenuCommit(void*);
 // OnMenuCommit calls SaveStateLocked.
 static void SaveStateLocked();
 static void LoadStateLocked();
+// Defined with OnMenuCommit; LoadStateLocked calls it to point the menu
+// items at the restored active voice.
+static void LoadMenuItemsFromActiveVoice();
 
 // Suppressed during BuildMenu's startup sequence so the first
 // OnMenuCommit doesn't write a half-initialised state to disk.
@@ -300,16 +349,16 @@ static void RebuildScale_locked() {
 // caller already holds g_mutex (the menu OnPress path runs under lock),
 // so these touch engine state directly.
 static void ActionClearCv(void* /*user*/) {
-  g_sequencer.voice(0).ClearCv(g_scale, g_scale_count);
+  g_sequencer.voice(g_active_voice.load()).ClearCv(g_scale, g_scale_count);
 }
 static void ActionClearTriggers(void* /*user*/) {
-  g_sequencer.voice(0).ClearTriggers();
+  g_sequencer.voice(g_active_voice.load()).ClearTriggers();
 }
 static void ActionRotateFwd(void* /*user*/) {
-  g_sequencer.voice(0).RotatePattern(+1);
+  g_sequencer.voice(g_active_voice.load()).RotatePattern(+1);
 }
 static void ActionRotateBack(void* /*user*/) {
-  g_sequencer.voice(0).RotatePattern(-1);
+  g_sequencer.voice(g_active_voice.load()).RotatePattern(-1);
 }
 
 // ============================================================
@@ -418,7 +467,8 @@ class PlaybackView : public seq::View {
     Card      = 3,
     Overview  = 4,
     Ring      = 5,
-    Count     = 6
+    AllVoices = 6,
+    Count     = 7
   };
 
   void Draw(seq::FakeOled& oled) const override {
@@ -433,10 +483,12 @@ class PlaybackView : public seq::View {
       case Layout::Card:      DrawCard(oled);      break;
       case Layout::Overview:  DrawOverview(oled);  break;
       case Layout::Ring:      DrawRing(oled);      break;
+      case Layout::AllVoices: DrawAllVoices(oled); break;
       case Layout::Grid:
       default:                DrawGrid(oled);      break;
     }
     DrawIdleOverlay(oled);
+    DrawVoiceFlash(oled);
     DrawLayoutHint(oled);
   }
 
@@ -533,12 +585,15 @@ class PlaybackView : public seq::View {
     // tight render, advance to the next 6-px slot for the rest of the
     // header (so the scale name lines up at a stable column).
     int pen = DrawTightText(oled, 10, 1, now_note);
-    // Pad to column x=32 so scale always starts at the same place
+    // Pad to column x=32 so the tail always starts at the same place
     // regardless of note width — keeps the rest of the header stable.
     if (pen < 32) pen = 32;
+    // "Vn scl 05/16" — active voice, 3-char scale abbreviation, step
+    // counter. Scale is abbreviated to keep room for the voice tag;
+    // the full name lives in the Pitch menu and the Card layout.
     char tail[24];
-    std::snprintf(tail, sizeof(tail), "%-6.6s %02d/%02d",
-                  scale, step + 1, steps);
+    std::snprintf(tail, sizeof(tail), "V%d %-3.3s %02d/%02d",
+                  g_active_voice.load() + 1, scale, step + 1, steps);
     oled.Text(pen, 1, tail);
 
     // Direction indicator just to the left of the trig area. Picks an
@@ -1021,6 +1076,50 @@ class PlaybackView : public seq::View {
     const int slab = (5 + 3) * 6;   // width reserved for "CLOCK" + 3 dots
     oled.Text(bx + (bw - slab) / 2, by + 15, l2, false);
   }
+
+  // ---- "VOICE n" flash — shown briefly after the voice is cycled ----
+  void DrawVoiceFlash(seq::FakeOled& oled) const {
+    if (NowMs() >= g_voice_flash_until_ms.load()) return;
+    constexpr int bx = 30, by = 22, bw = 68, bh = 20;
+    oled.FillRect(bx, by, bw, bh, true);
+    oled.Rect(bx + 1, by + 1, bw - 2, bh - 2, false);
+    char l[12];
+    std::snprintf(l, sizeof(l), "VOICE %d", g_active_voice.load() + 1);
+    const int w = static_cast<int>(std::strlen(l)) * 6;
+    oled.Text(bx + (bw - w) / 2, by + (bh - 8) / 2, l, false);
+  }
+
+  // ---- Layout 6: all voices — 4 stacked step lanes ----
+  // Each lane is one voice's trigger pattern as a row of cells; the
+  // active voice's label is an inverted chip; the current step inverts
+  // its cell so the playhead reads on every lane at once.
+  void DrawAllVoices(seq::FakeOled& oled) const {
+    const int active = g_active_voice.load();
+    constexpr int kLaneTop = 14, kLaneH = 12, kStripX = 16;
+    for (int v = 0; v < seq::Sequencer::kVoiceCount; ++v) {
+      const int  ly        = kLaneTop + v * kLaneH;
+      const bool is_active = (v == active);
+
+      char vl[4];
+      std::snprintf(vl, sizeof(vl), "V%d", v + 1);
+      if (is_active) oled.FillRect(0, ly, 13, 9, true);
+      oled.Text(1, ly + 1, vl, !is_active);
+
+      int n = g_vparams[v].number_of_steps;
+      if (n < 1) n = 1;
+      if (n > seq::kMaxSteps) n = seq::kMaxSteps;
+      const int sw  = (128 - kStripX) / n;
+      const int cur = g_disp_step_all[v];
+      for (int s = 0; s < n; ++s) {
+        const int  x    = kStripX + s * sw;
+        const bool trig = g_disp_trig_grid_all[v][s] != 0;
+        // Current step inverts the cell fill so the playhead reads.
+        const bool fill = trig ^ (s == cur);
+        if (fill) oled.FillRect(x, ly, sw - 1, 9, true);
+        else      oled.Rect(x, ly, sw - 1, 9);
+      }
+    }
+  }
 };
 
 PlaybackView g_playback_view;
@@ -1043,29 +1142,15 @@ static void SaveStateLocked() {
   std::FILE* f = std::fopen(kStateTmpPath, "w");
   if (!f) return;
   std::fprintf(f, "# seq playground state — auto-saved\n");
-  // Menu items
+  // Shared params — one set for the whole module (scale, transport,
+  // clock, swing, font). Per-voice params are written further down.
   std::fprintf(f, "play=%d\n",            g_run_item        ? (g_run_item->value() ? 1 : 0) : 0);
   std::fprintf(f, "scale_idx=%d\n",       g_scale_item      ? g_scale_item->selected_index() : 0);
   std::fprintf(f, "octaves=%d\n",         g_octaves_item    ? g_octaves_item->value() : 1);
   std::fprintf(f, "start_note=%d\n",      g_start_note_item ? g_start_note_item->value() : 0);
-  std::fprintf(f, "steps=%d\n",           g_steps_item      ? g_steps_item->value() : 16);
-  std::fprintf(f, "step_rate_idx=%d\n",   g_step_rate_item  ? g_step_rate_item->selected_index() : kStepRateDefault);
-  std::fprintf(f, "cv_change_pct=%d\n",   g_cv_prob_item    ? g_cv_prob_item->value() : 0);
-  std::fprintf(f, "trig_change_pct=%d\n", g_trig_prob_item  ? g_trig_prob_item->value() : 0);
-  std::fprintf(f, "trig_length_pct=%d\n", g_trig_length_item? g_trig_length_item->value() : 50);
-  std::fprintf(f, "cv_source_idx=%d\n",   g_cv_source_item  ? g_cv_source_item->selected_index() : 0);
   std::fprintf(f, "dig_in_idx=%d\n",      g_dig_in_item     ? g_dig_in_item->selected_index() : 1);
-  std::fprintf(f, "step_dir_idx=%d\n",    g_step_dir_item   ? g_step_dir_item->selected_index() : 0);
   std::fprintf(f, "font_idx=%d\n",        g_font_item       ? g_font_item->selected_index() : 1);
-  std::fprintf(f, "glide_pct=%d\n",       g_glide_item      ? g_glide_item->value() : 0);
-  std::fprintf(f, "cv_reach=%d\n",        g_cv_reach_item   ? g_cv_reach_item->value() : 4);
-  std::fprintf(f, "euclid_pulses=%d\n",   g_euclid_item     ? g_euclid_item->value() : 0);
-  std::fprintf(f, "euclid_rotate=%d\n",   g_euclid_rot_item ? g_euclid_rot_item->value() : 0);
   std::fprintf(f, "swing_pct=%d\n",       g_swing_item      ? g_swing_item->value() : 50);
-  std::fprintf(f, "cv_lock_mask=%u\n",    g_cv_lock_item    ?
-               static_cast<unsigned>(g_cv_lock_item->mask()) : 0u);
-  std::fprintf(f, "trig_lock_mask=%u\n",  g_trig_lock_item  ?
-               static_cast<unsigned>(g_trig_lock_item->mask()) : 0u);
   std::fprintf(f, "dac_bits=%d\n",        g_dac_bits.load());
   std::fprintf(f, "clock_src_idx=%d\n",   g_clock_src_item  ? g_clock_src_item->selected_index() : 0);
   std::fprintf(f, "bpm=%d\n",             g_bpm_item        ? g_bpm_item->value() : 120);
@@ -1085,18 +1170,38 @@ static void SaveStateLocked() {
   std::fprintf(f, "show_sim=%d\n",       g_show_sim       ? 1 : 0);
   std::fprintf(f, "show_inspector=%d\n", g_show_inspector ? 1 : 0);
 
-  // Live sequences (the user's mutating pattern)
-  const seq::Voice& v = g_sequencer.voice(0);
-  const uint16_t* cv = v.cv_sequence();
-  const uint8_t*  tr = v.trigger_sequence();
-  std::fprintf(f, "cv_sequence=");
-  for (int i = 0; i < seq::kMaxSteps; ++i)
-    std::fprintf(f, "%s%u", i ? "," : "", static_cast<unsigned>(cv[i]));
-  std::fprintf(f, "\n");
-  std::fprintf(f, "trigger_sequence=");
-  for (int i = 0; i < seq::kMaxSteps; ++i)
-    std::fprintf(f, "%s%u", i ? "," : "", static_cast<unsigned>(tr[i]));
-  std::fprintf(f, "\n");
+  // Per-voice params + live sequences. Keys are prefixed "vN." so each
+  // voice round-trips independently.
+  std::fprintf(f, "active_voice=%d\n", g_active_voice.load());
+  for (int v = 0; v < seq::Sequencer::kVoiceCount; ++v) {
+    const seq::VoiceParams& vp = g_vparams[v];
+    std::fprintf(f, "v%d.steps=%d\n",      v, vp.number_of_steps);
+    std::fprintf(f, "v%d.cv_change=%d\n",  v, vp.cv_change_pct);
+    std::fprintf(f, "v%d.trig_change=%d\n",v, vp.trig_change_pct);
+    std::fprintf(f, "v%d.trig_len=%d\n",   v, vp.trig_length_pct);
+    std::fprintf(f, "v%d.cv_reach=%d\n",   v, vp.cv_reach);
+    std::fprintf(f, "v%d.div=%d\n",        v, vp.clock_divider);
+    std::fprintf(f, "v%d.mult=%d\n",       v, vp.clock_multiplier);
+    std::fprintf(f, "v%d.cv_source=%d\n",  v, static_cast<int>(vp.cv_source));
+    std::fprintf(f, "v%d.step_dir=%d\n",   v, static_cast<int>(vp.step_direction));
+    std::fprintf(f, "v%d.glide=%d\n",      v, vp.glide_pct);
+    std::fprintf(f, "v%d.euclid=%d\n",     v, vp.euclid_pulses);
+    std::fprintf(f, "v%d.euclid_rot=%d\n", v, vp.euclid_rotate);
+    std::fprintf(f, "v%d.cv_lock=%u\n",    v, static_cast<unsigned>(vp.cv_lock_mask));
+    std::fprintf(f, "v%d.trig_lock=%u\n",  v, static_cast<unsigned>(vp.trig_lock_mask));
+    std::fprintf(f, "v%d.mute=%d\n",       v, g_voice_mute[v].load() ? 1 : 0);
+    const seq::Voice& vv = g_sequencer.voice(v);
+    const uint16_t* cv = vv.cv_sequence();
+    const uint8_t*  tr = vv.trigger_sequence();
+    std::fprintf(f, "v%d.cv_seq=", v);
+    for (int i = 0; i < seq::kMaxSteps; ++i)
+      std::fprintf(f, "%s%u", i ? "," : "", static_cast<unsigned>(cv[i]));
+    std::fprintf(f, "\n");
+    std::fprintf(f, "v%d.trig_seq=", v);
+    for (int i = 0; i < seq::kMaxSteps; ++i)
+      std::fprintf(f, "%s%u", i ? "," : "", static_cast<unsigned>(tr[i]));
+    std::fprintf(f, "\n");
+  }
 
   std::fclose(f);
   std::rename(kStateTmpPath, kStatePath);
@@ -1106,9 +1211,12 @@ static void LoadStateLocked() {
   std::FILE* f = std::fopen(kStatePath, "r");
   if (!f) return;
   char line[2048];
-  uint16_t cv_buf[seq::kMaxSteps]  = {0};
-  uint8_t  tr_buf[seq::kMaxSteps]  = {0};
-  bool     have_cv = false, have_tr = false;
+  // Per-voice sequence buffers — applied to the engine after parsing.
+  uint16_t cv_buf[seq::Sequencer::kVoiceCount][seq::kMaxSteps] = {};
+  uint8_t  tr_buf[seq::Sequencer::kVoiceCount][seq::kMaxSteps] = {};
+  bool     have_cv[seq::Sequencer::kVoiceCount] = {};
+  bool     have_tr[seq::Sequencer::kVoiceCount] = {};
+  int      loaded_active = 0;
   while (std::fgets(line, sizeof(line), f)) {
     if (line[0] == '#' || line[0] == '\n' || line[0] == 0) continue;
     char* eq = std::strchr(line, '=');
@@ -1119,32 +1227,63 @@ static void LoadStateLocked() {
     char* nl = std::strchr(val, '\n');
     if (nl) *nl = 0;
 
-    auto i = [&]() { return std::atoi(val); };
+    auto i  = [&]() { return std::atoi(val); };
     auto fl = [&]() { return static_cast<float>(std::atof(val)); };
 
-    if      (!std::strcmp(key, "play"))            { if (g_run_item)        g_run_item->set_value(i() != 0); }
-    else if (!std::strcmp(key, "scale_idx"))       { if (g_scale_item)      g_scale_item->set_selected_index(i()); }
-    else if (!std::strcmp(key, "octaves"))         { if (g_octaves_item)    g_octaves_item->set_value(i()); }
-    else if (!std::strcmp(key, "start_note"))      { if (g_start_note_item) g_start_note_item->set_value(i()); }
-    else if (!std::strcmp(key, "steps"))           { if (g_steps_item)      g_steps_item->set_value(i()); }
-    else if (!std::strcmp(key, "step_rate_idx"))   { if (g_step_rate_item)  g_step_rate_item->set_selected_index(i()); }
-    else if (!std::strcmp(key, "cv_change_pct"))   { if (g_cv_prob_item)    g_cv_prob_item->set_value(i()); }
-    else if (!std::strcmp(key, "trig_change_pct")) { if (g_trig_prob_item)  g_trig_prob_item->set_value(i()); }
-    else if (!std::strcmp(key, "trig_length_pct")) { if (g_trig_length_item)g_trig_length_item->set_value(i()); }
-    else if (!std::strcmp(key, "cv_source_idx"))   { if (g_cv_source_item)  g_cv_source_item->set_selected_index(i()); }
-    else if (!std::strcmp(key, "dig_in_idx"))      { if (g_dig_in_item)     g_dig_in_item->set_selected_index(i()); }
-    else if (!std::strcmp(key, "step_dir_idx"))    { if (g_step_dir_item)   g_step_dir_item->set_selected_index(i()); }
-    else if (!std::strcmp(key, "font_idx"))        { if (g_font_item)       g_font_item->set_selected_index(i()); }
-    else if (!std::strcmp(key, "glide_pct"))       { if (g_glide_item)      g_glide_item->set_value(i()); }
-    else if (!std::strcmp(key, "cv_reach"))        { if (g_cv_reach_item)   g_cv_reach_item->set_value(i()); }
-    else if (!std::strcmp(key, "euclid_pulses"))   { if (g_euclid_item)     g_euclid_item->set_value(i()); }
-    else if (!std::strcmp(key, "euclid_rotate"))   { if (g_euclid_rot_item) g_euclid_rot_item->set_value(i()); }
-    else if (!std::strcmp(key, "swing_pct"))       { if (g_swing_item)      g_swing_item->set_value(i()); }
-    else if (!std::strcmp(key, "cv_lock_mask"))    { if (g_cv_lock_item)    g_cv_lock_item->set_mask(static_cast<uint16_t>(i())); }
-    else if (!std::strcmp(key, "trig_lock_mask"))  { if (g_trig_lock_item)  g_trig_lock_item->set_mask(static_cast<uint16_t>(i())); }
-    else if (!std::strcmp(key, "dac_bits"))        { g_dac_bits.store(i() == 16 ? 16 : 12); }
-    else if (!std::strcmp(key, "clock_src_idx"))   { if (g_clock_src_item)  g_clock_src_item->set_selected_index(i()); }
-    else if (!std::strcmp(key, "bpm"))             { if (g_bpm_item)        g_bpm_item->set_value(i()); }
+    // Per-voice keys: "vN.field" — parse the index, dispatch on the rest.
+    if (key[0] == 'v' && key[1] >= '0' &&
+        key[1] < '0' + seq::Sequencer::kVoiceCount && key[2] == '.') {
+      const int vidx = key[1] - '0';
+      const char* sk = key + 3;
+      seq::VoiceParams& vp = g_vparams[vidx];
+      if      (!std::strcmp(sk, "steps"))       vp.number_of_steps  = i();
+      else if (!std::strcmp(sk, "cv_change"))   vp.cv_change_pct    = i();
+      else if (!std::strcmp(sk, "trig_change")) vp.trig_change_pct  = i();
+      else if (!std::strcmp(sk, "trig_len"))    vp.trig_length_pct  = i();
+      else if (!std::strcmp(sk, "cv_reach"))    vp.cv_reach         = i();
+      else if (!std::strcmp(sk, "div"))         vp.clock_divider    = i();
+      else if (!std::strcmp(sk, "mult"))        vp.clock_multiplier = i();
+      else if (!std::strcmp(sk, "cv_source"))
+        vp.cv_source = static_cast<seq::CvSource>(i());
+      else if (!std::strcmp(sk, "step_dir"))
+        vp.step_direction = static_cast<seq::StepDirection>(i());
+      else if (!std::strcmp(sk, "glide"))       vp.glide_pct        = i();
+      else if (!std::strcmp(sk, "euclid"))      vp.euclid_pulses    = i();
+      else if (!std::strcmp(sk, "euclid_rot"))  vp.euclid_rotate    = i();
+      else if (!std::strcmp(sk, "cv_lock"))
+        vp.cv_lock_mask = static_cast<uint16_t>(i());
+      else if (!std::strcmp(sk, "trig_lock"))
+        vp.trig_lock_mask = static_cast<uint16_t>(i());
+      else if (!std::strcmp(sk, "mute"))
+        g_voice_mute[vidx].store(i() != 0);
+      else if (!std::strcmp(sk, "cv_seq")) {
+        int n = 0;
+        for (char* tok = std::strtok(val, ","); tok && n < seq::kMaxSteps;
+             tok = std::strtok(nullptr, ","))
+          cv_buf[vidx][n++] = static_cast<uint16_t>(std::atoi(tok));
+        if (n == seq::kMaxSteps) have_cv[vidx] = true;
+      }
+      else if (!std::strcmp(sk, "trig_seq")) {
+        int n = 0;
+        for (char* tok = std::strtok(val, ","); tok && n < seq::kMaxSteps;
+             tok = std::strtok(nullptr, ","))
+          tr_buf[vidx][n++] = static_cast<uint8_t>(std::atoi(tok) != 0);
+        if (n == seq::kMaxSteps) have_tr[vidx] = true;
+      }
+      continue;
+    }
+
+    if      (!std::strcmp(key, "play"))         { if (g_run_item) g_run_item->set_value(i() != 0); }
+    else if (!std::strcmp(key, "scale_idx"))    { if (g_scale_item) g_scale_item->set_selected_index(i()); }
+    else if (!std::strcmp(key, "octaves"))      { if (g_octaves_item) g_octaves_item->set_value(i()); }
+    else if (!std::strcmp(key, "start_note"))   { if (g_start_note_item) g_start_note_item->set_value(i()); }
+    else if (!std::strcmp(key, "dig_in_idx"))   { if (g_dig_in_item) g_dig_in_item->set_selected_index(i()); }
+    else if (!std::strcmp(key, "font_idx"))     { if (g_font_item) g_font_item->set_selected_index(i()); }
+    else if (!std::strcmp(key, "swing_pct"))    { if (g_swing_item) g_swing_item->set_value(i()); }
+    else if (!std::strcmp(key, "dac_bits"))     { g_dac_bits.store(i() == 16 ? 16 : 12); }
+    else if (!std::strcmp(key, "clock_src_idx")){ if (g_clock_src_item) g_clock_src_item->set_selected_index(i()); }
+    else if (!std::strcmp(key, "bpm"))          { if (g_bpm_item) g_bpm_item->set_value(i()); }
+    else if (!std::strcmp(key, "active_voice")) { loaded_active = i(); }
     else if (!std::strcmp(key, "audition_enabled")) { g_audition_enabled.store(i() != 0); }
     else if (!std::strcmp(key, "audition_volume"))      { g_audition_volume.store(fl()); }
     else if (!std::strcmp(key, "audition_pitch_semis")) { g_audition_pitch_semis.store(fl()); }
@@ -1155,36 +1294,32 @@ static void LoadStateLocked() {
     else if (!std::strcmp(key, "show_quicknav"))   { g_show_quicknav  = (i() != 0); }
     else if (!std::strcmp(key, "show_params"))     { g_show_params    = (i() != 0); }
     else if (!std::strcmp(key, "show_sim"))        { g_show_sim       = (i() != 0); }
-    else if (!std::strcmp(key, "show_inspector")) { g_show_inspector = (i() != 0); }
-    else if (!std::strcmp(key, "playback_layout"))  {
-      // We don't have a public setter; cycle the layout until it matches
+    else if (!std::strcmp(key, "show_inspector"))  { g_show_inspector = (i() != 0); }
+    else if (!std::strcmp(key, "playback_layout")) {
+      // No public setter; cycle the layout until it matches.
       const int target = i();
-      for (int n = 0; n < 8 && static_cast<int>(g_playback_view.layout()) != target; ++n) {
+      for (int n = 0; n < 8 &&
+           static_cast<int>(g_playback_view.layout()) != target; ++n) {
         g_playback_view.CycleLayout();
       }
     }
-    else if (!std::strcmp(key, "cv_sequence")) {
-      int n = 0;
-      for (char* tok = std::strtok(val, ","); tok && n < seq::kMaxSteps;
-           tok = std::strtok(nullptr, ",")) {
-        cv_buf[n++] = static_cast<uint16_t>(std::atoi(tok));
-      }
-      if (n == seq::kMaxSteps) have_cv = true;
-    }
-    else if (!std::strcmp(key, "trigger_sequence")) {
-      int n = 0;
-      for (char* tok = std::strtok(val, ","); tok && n < seq::kMaxSteps;
-           tok = std::strtok(nullptr, ",")) {
-        tr_buf[n++] = static_cast<uint8_t>(std::atoi(tok) != 0);
-      }
-      if (n == seq::kMaxSteps) have_tr = true;
-    }
   }
   std::fclose(f);
-  if (have_cv || have_tr) {
-    g_sequencer.voice(0).SetSequences(have_cv ? cv_buf : nullptr,
-                                      have_tr ? tr_buf : nullptr);
+
+  // Push every voice's restored params + sequences into the engine,
+  // then point the menu at the saved active voice.
+  for (int v = 0; v < seq::Sequencer::kVoiceCount; ++v) {
+    g_sequencer.voice(v).SetParams(g_vparams[v]);
+    if (have_cv[v] || have_tr[v]) {
+      g_sequencer.voice(v).SetSequences(have_cv[v] ? cv_buf[v] : nullptr,
+                                        have_tr[v] ? tr_buf[v] : nullptr);
+    }
   }
+  if (loaded_active < 0 || loaded_active >= seq::Sequencer::kVoiceCount)
+    loaded_active = 0;
+  g_active_voice.store(loaded_active);
+  if (g_voice_item) g_voice_item->set_selected_index(loaded_active);
+  LoadMenuItemsFromActiveVoice();
 }
 
 // ============================================================
@@ -1335,34 +1470,93 @@ MainMenuView g_main_view;
 static seq::View* MainView() { return &g_main_view; }
 
 // ============================================================
+//  Active-voice menu helpers (#45 polyphony)
+// ============================================================
+// Repopulate every per-voice menu item from the active voice's stored
+// params. Called after the active-voice selector changes so the menu
+// reflects the voice just switched to. Item setters don't fire the
+// commit callback, so this doesn't recurse into OnMenuCommit.
+// Rebuild the category-menu header strings so each shows the active
+// voice, e.g. "Main > Clock      V2".
+static void UpdateMenuTitles() {
+  static const char* kBase[5] = {
+    "Main > Clock", "Main > Pitch", "Main > Rhythm",
+    "Main > Actions", "Main > Settings",
+  };
+  const int v = g_active_voice.load() + 1;
+  for (int m = 0; m < 5; ++m)
+    std::snprintf(g_menu_title[m], sizeof(g_menu_title[m]),
+                  "%-17s V%d", kBase[m], v);
+}
+
+static void LoadMenuItemsFromActiveVoice() {
+  UpdateMenuTitles();
+  const seq::VoiceParams& vp = g_vparams[g_active_voice.load()];
+  g_cv_prob_item    ->set_value(vp.cv_change_pct);
+  g_trig_prob_item  ->set_value(vp.trig_change_pct);
+  g_trig_length_item->set_value(vp.trig_length_pct);
+  g_steps_item      ->set_value(vp.number_of_steps);
+  g_glide_item      ->set_value(vp.glide_pct);
+  g_euclid_item     ->set_value(vp.euclid_pulses);
+  g_euclid_rot_item ->set_value(vp.euclid_rotate);
+  g_cv_reach_item   ->set_value(vp.cv_reach);
+  g_cv_source_item  ->set_selected_index(static_cast<int>(vp.cv_source));
+  g_step_dir_item   ->set_selected_index(static_cast<int>(vp.step_direction));
+  g_cv_lock_item    ->set_mask(vp.cv_lock_mask);
+  g_trig_lock_item  ->set_mask(vp.trig_lock_mask);
+  // Step rate is stored as (divider, multiplier) — reverse-map to the
+  // grid index. Falls back to x1 if no exact pair matches.
+  int rate_idx = kStepRateDefault;
+  for (int i = 0; i < kStepRateCount; ++i) {
+    if (kStepRateMap[i].div  == vp.clock_divider &&
+        kStepRateMap[i].mult == vp.clock_multiplier) { rate_idx = i; break; }
+  }
+  g_step_rate_item->set_selected_index(rate_idx);
+}
+
+// ============================================================
 //  Menu commit callback — sync menu items into engine params
 // ============================================================
 static void OnMenuCommit(void* /*user*/) {
+  // Voice-switch detection: when the active-voice selector changes the
+  // per-voice items still hold the *old* voice's values — so don't
+  // write them anywhere; switch and reload the items from the newly
+  // selected voice's stored params instead.
+  const int sel_voice = g_voice_item ? g_voice_item->selected_index() : 0;
+  if (sel_voice != g_active_voice.load()) {
+    g_active_voice.store(sel_voice);
+    LoadMenuItemsFromActiveVoice();
+  } else {
+    // Normal commit — write the per-voice items into the active voice.
+    const int av = g_active_voice.load();
+    g_vparams[av].cv_change_pct      = g_cv_prob_item->value();
+    g_vparams[av].trig_change_pct    = g_trig_prob_item->value();
+    g_vparams[av].trig_length_pct    = g_trig_length_item->value();
+    g_vparams[av].number_of_steps    = g_steps_item->value();
+    {
+      const int rate_idx = g_step_rate_item->selected_index();
+      const auto& m = kStepRateMap[
+          (rate_idx >= 0 && rate_idx < kStepRateCount) ? rate_idx : kStepRateDefault];
+      g_vparams[av].clock_divider    = m.div;
+      g_vparams[av].clock_multiplier = m.mult;
+    }
+    g_vparams[av].cv_source          = static_cast<seq::CvSource>(
+        g_cv_source_item->selected_index());
+    g_vparams[av].step_direction     = static_cast<seq::StepDirection>(
+        g_step_dir_item->selected_index());
+    g_vparams[av].glide_pct          = g_glide_item->value();
+    g_vparams[av].euclid_pulses      = g_euclid_item->value();
+    g_vparams[av].euclid_rotate      = g_euclid_rot_item->value();
+    g_vparams[av].cv_reach           = g_cv_reach_item->value();
+    g_vparams[av].cv_lock_mask       = g_cv_lock_item->mask();
+    g_vparams[av].trig_lock_mask     = g_trig_lock_item->mask();
+    g_sequencer.voice(av).SetParams(g_vparams[av]);
+  }
+
+  // Shared params — applied on every commit, voice switch or not.
   g_scale_idx                  = g_scale_item->selected_index();
-  g_vparams.cv_change_pct      = g_cv_prob_item->value();
-  g_vparams.trig_change_pct    = g_trig_prob_item->value();
-  g_vparams.trig_length_pct    = g_trig_length_item->value();
-  g_vparams.number_of_steps    = g_steps_item->value();
   g_octaves                    = g_octaves_item->value();
   g_starting_note              = g_start_note_item->value();
-  {
-    const int rate_idx = g_step_rate_item->selected_index();
-    const auto& m = kStepRateMap[
-        (rate_idx >= 0 && rate_idx < kStepRateCount) ? rate_idx : kStepRateDefault];
-    g_vparams.clock_divider    = m.div;
-    g_vparams.clock_multiplier = m.mult;
-  }
-  g_vparams.cv_source          = static_cast<seq::CvSource>(
-      g_cv_source_item->selected_index());
-  g_vparams.step_direction     = static_cast<seq::StepDirection>(
-      g_step_dir_item->selected_index());
-  g_vparams.glide_pct          = g_glide_item->value();
-  g_vparams.euclid_pulses      = g_euclid_item->value();
-  g_vparams.euclid_rotate      = g_euclid_rot_item->value();
-  g_vparams.cv_reach           = g_cv_reach_item->value();
-  g_vparams.cv_lock_mask       = g_cv_lock_item->mask();
-  g_vparams.trig_lock_mask     = g_trig_lock_item->mask();
-
   g_sparams.enabled            = g_run_item->value();
   g_sparams.digital_in_mode    = static_cast<seq::DigitalInMode>(
       g_dig_in_item->selected_index());
@@ -1377,7 +1571,6 @@ static void OnMenuCommit(void* /*user*/) {
       seq::FakeOled::SetFont(static_cast<seq::FontId>(fi));
     }
   }
-  g_sequencer.voice(0).SetParams(g_vparams);
   RebuildScale_locked();   // also re-applies g_sparams via Sequencer::SetParams
   SaveStateLocked();        // persist after every menu commit
 }
@@ -1474,6 +1667,10 @@ static void BuildMenu() {
       "OLED Font", kFontNames, kFontCount,
       static_cast<int>(seq::FakeOled::Font()),
       /*cols=*/1);
+  // Active-voice selector — the per-voice menu items all edit whichever
+  // voice this picks. 4 cells in one row.
+  g_voice_item        = new seq::GridSelectItem(
+      "Voice", kVoiceNames, kVoiceCount, 0, /*cols=*/kVoiceCount);
 
   // ---- Category submenus ----
   // Each submenu opens with a "< Back" row so the navigation is
@@ -1481,31 +1678,44 @@ static void BuildMenu() {
   // Menus grouped by domain: Clock = playhead structure & speed,
   // Pitch = what note plays (incl. its randomization), Rhythm = when /
   // whether / how-long a trigger fires (incl. its randomization).
+  // Back + the active-voice selector sit at the top of every category;
+  // then a GLOBAL section (module-wide params) and a VOICE section
+  // (per-voice params) divided by SectionHeaderItem rows, so it's
+  // always clear which params re-target when the voice is switched.
   g_clock_items = {
-    &g_back_item, g_clock_src_item, g_bpm_item, g_steps_item,
-    g_step_rate_item, g_step_dir_item, g_dig_in_item,
+    &g_back_item, g_voice_item,
+    &g_global_header, g_clock_src_item, g_bpm_item, g_dig_in_item,
+    &g_voice_header,  g_steps_item, g_step_rate_item, g_step_dir_item,
   };
   g_pitch_items = {
-    &g_back_item, g_scale_item, g_octaves_item, g_start_note_item,
-    g_glide_item, g_cv_prob_item, g_cv_reach_item, g_cv_lock_item,
+    &g_back_item, g_voice_item,
+    &g_global_header, g_scale_item, g_octaves_item, g_start_note_item,
+    &g_voice_header,  g_glide_item, g_cv_prob_item, g_cv_reach_item,
+    g_cv_lock_item,
   };
   g_rhythm_items = {
-    &g_back_item, g_euclid_item, g_euclid_rot_item, g_swing_item,
+    &g_back_item, g_voice_item,
+    &g_global_header, g_swing_item,
+    &g_voice_header,  g_euclid_item, g_euclid_rot_item,
     g_trig_prob_item, g_trig_length_item, g_trig_lock_item,
   };
   g_actions_items = {
-    &g_back_item, g_clear_cv_item, g_clear_trig_item,
+    &g_back_item, g_voice_item,
+    &g_voice_header, g_clear_cv_item, g_clear_trig_item,
     g_rotate_fwd_item, g_rotate_back_item,
   };
   g_settings_items = {
-    &g_back_item, g_font_item, g_cv_source_item,
+    &g_back_item, g_voice_item,
+    &g_global_header, g_font_item,
+    &g_voice_header,  g_cv_source_item,
   };
   // Breadcrumb titles so the user knows where they are in the hierarchy.
-  g_clock_menu   .SetTitle("Main > Clock");
-  g_pitch_menu   .SetTitle("Main > Pitch");
-  g_rhythm_menu  .SetTitle("Main > Rhythm");
-  g_actions_menu .SetTitle("Main > Actions");
-  g_settings_menu.SetTitle("Main > Settings");
+  UpdateMenuTitles();
+  g_clock_menu   .SetTitle(g_menu_title[0]);
+  g_pitch_menu   .SetTitle(g_menu_title[1]);
+  g_rhythm_menu  .SetTitle(g_menu_title[2]);
+  g_actions_menu .SetTitle(g_menu_title[3]);
+  g_settings_menu.SetTitle(g_menu_title[4]);
   g_clock_menu   .SetItems(g_clock_items.data(),    static_cast<int>(g_clock_items.size()));
   g_pitch_menu   .SetItems(g_pitch_items.data(),    static_cast<int>(g_pitch_items.size()));
   g_rhythm_menu   .SetItems(g_rhythm_items.data(),    static_cast<int>(g_rhythm_items.size()));
@@ -1601,7 +1811,8 @@ static void ClockThreadMain() {
       // internal; external clocking arrives via the manual-pulse path.
       g_sequencer.Tick(now_ms);
 
-      const seq::Voice& v = g_sequencer.voice(0);
+      // Display mirrors follow the active voice (Phase 1: always 0).
+      const seq::Voice& v = g_sequencer.voice(g_active_voice.load());
       g_disp_step.store(v.last_played_step());
       // g_disp_dac = the step's target CV (stable per step → clean note
       // names). g_glide_ms = how long the audition should take to glide
@@ -1613,6 +1824,18 @@ static void ClockThreadMain() {
       g_clock_edge_ms.store(g_sequencer.last_clock_edge_ms());
       std::memcpy(g_disp_cv,        v.cv_sequence(),      sizeof(g_disp_cv));
       std::memcpy(g_disp_trig_grid, v.trigger_sequence(), sizeof(g_disp_trig_grid));
+
+      // Per-voice snapshots for the all-voices layout + the
+      // polyphonic audition (audio callback reads g_voice_* lock-free).
+      for (int vi = 0; vi < seq::Sequencer::kVoiceCount; ++vi) {
+        const seq::Voice& vv = g_sequencer.voice(vi);
+        g_disp_step_all[vi] = vv.last_played_step();
+        std::memcpy(g_disp_trig_grid_all[vi], vv.trigger_sequence(),
+                    sizeof(g_disp_trig_grid_all[vi]));
+        g_voice_dac[vi].store(vv.last_dac(),         std::memory_order_relaxed);
+        g_voice_glide_ms[vi].store(vv.glide_ms_total(), std::memory_order_relaxed);
+        g_voice_trig[vi].store(vv.trig_active(),     std::memory_order_relaxed);
+      }
 
       // Armed-state tracking: when the transport flips on, arm the
       // "waiting for clock" overlay; clear it once the first step
@@ -1736,6 +1959,18 @@ static void RenderSimWindow() {
   ImGui::SeparatorText("Audition — hear the engine");
   bool aud = g_audition_enabled.load();
   if (ImGui::Checkbox("Audio on (A)", &aud)) g_audition_enabled.store(aud);
+  // Per-voice mute — silences a voice in the mix without touching the
+  // engine. The active voice's button is tinted so it's easy to find.
+  ImGui::TextUnformatted("Mute:");
+  for (int v = 0; v < seq::Sequencer::kVoiceCount; ++v) {
+    ImGui::SameLine();
+    const bool muted = g_voice_mute[v].load();
+    if (muted) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.7f, 0.2f, 0.2f, 1.0f));
+    char lbl[12];
+    std::snprintf(lbl, sizeof(lbl), "V%d##mute", v + 1);
+    if (ImGui::Button(lbl, ImVec2(40, 0))) g_voice_mute[v].store(!muted);
+    if (muted) ImGui::PopStyleColor();
+  }
   float vol = g_audition_volume.load();
   if (ImGui::SliderFloat("Volume",        &vol,   0.0f, 1.0f,    "%.2f")) g_audition_volume.store(vol);
   float pitch = g_audition_pitch_semis.load();
@@ -1787,8 +2022,9 @@ static void RenderInspectorWindow() {
     ImVec2 bnr_p1(bnr_p0.x + ImGui::GetContentRegionAvail().x, bnr_p0.y + 36);
     dl->AddRectFilled(bnr_p0, bnr_p1, bg, 4.0f);
     dl->AddRect      (bnr_p0, bnr_p1, accent, 4.0f, 0, 1.5f);
-    char status[40];
-    std::snprintf(status, sizeof(status), "%s   STEP %02d/%02d   %-4s   %s",
+    char status[48];
+    std::snprintf(status, sizeof(status), "V%d  %s   STEP %02d/%02d   %-4s   %s",
+                  g_active_voice.load() + 1,
                   run ? "PLAY" : "STOP",
                   step + 1, steps, note,
                   trig ? "TRIG" : "    ");
@@ -1951,6 +2187,24 @@ static void DoCyclePlaybackLayout() {
   g_playback_view.CycleLayout();
 }
 
+// Switch the active voice. Re-targets the per-voice menu items and
+// flashes a "VOICE n" overlay.
+static void DoSetVoice(int v) {
+  if (v < 0 || v >= seq::Sequencer::kVoiceCount) return;
+  std::lock_guard<std::mutex> lk(g_mutex);
+  if (v == g_active_voice.load()) return;
+  g_active_voice.store(v);
+  if (g_voice_item) g_voice_item->set_selected_index(v);
+  LoadMenuItemsFromActiveVoice();
+  g_voice_flash_until_ms.store(NowMs() + 900);
+}
+
+// Cycle the active voice V1 -> V2 -> V3 -> V4 -> V1. Bound to the Tab
+// key and a Hardware-window button.
+static void DoCycleVoice() {
+  DoSetVoice((g_active_voice.load() + 1) % seq::Sequencer::kVoiceCount);
+}
+
 // Transport toggle — flips engine "Play" param via the menu item, which
 // also fires OnMenuCommit so the engine and all other surfaces see the
 // change. Bound to P key + big PLAY/STOP banner button.
@@ -2028,6 +2282,14 @@ static void RenderHardwareWindow() {
   if (ImGui::Button("Digital in (D)",   ImVec2(140, 0))) g_digital_pulse_request.store(true);
   if (ImGui::Button("Reset (R)",        ImVec2(140, 0))) g_reset_request.store(true);
 
+  ImGui::SeparatorText("Voice");
+  {
+    char vb[48];
+    std::snprintf(vb, sizeof(vb), "Cycle voice  (active: V%d)  [Tab]",
+                  g_active_voice.load() + 1);
+    if (ImGui::Button(vb, ImVec2(-FLT_MIN, 0))) DoCycleVoice();
+  }
+
   ImGui::SeparatorText("Hardware keyboard reference");
   ImGui::BeginTable("hwkeys", 2, ImGuiTableFlags_SizingFixedFit);
   auto row = [](const char* k, const char* v) {
@@ -2041,6 +2303,7 @@ static void RenderHardwareWindow() {
   row("G",            "Manual clock pulse");
   row("D",            "Digital-in pulse");
   row("R",            "Reset transport");
+  row("Tab",          "Cycle active voice");
   ImGui::EndTable();
 
   ImGui::End();
@@ -2105,6 +2368,19 @@ static void RenderParamsWindow() {
   }
   ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f),
                      "Direct sliders — syncs both ways with the OLED menu.");
+
+  // Active-voice selector — the per-voice sliders below edit this voice.
+  ImGui::TextUnformatted("Voice:");
+  for (int v = 0; v < seq::Sequencer::kVoiceCount; ++v) {
+    ImGui::SameLine();
+    const bool is_active = (v == g_active_voice.load());
+    if (is_active)
+      ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.20f, 0.45f, 0.70f, 1.0f));
+    char lbl[12];
+    std::snprintf(lbl, sizeof(lbl), "V%d##pv", v + 1);
+    if (ImGui::Button(lbl, ImVec2(48, 0))) DoSetVoice(v);
+    if (is_active) ImGui::PopStyleColor();
+  }
   ImGui::Separator();
 
   ImGui::SeparatorText("Clock");
@@ -2324,6 +2600,9 @@ static void OnKey(GLFWwindow* win, int key, int /*sc*/, int action, int /*mods*/
     case GLFW_KEY_V:
       if (action == GLFW_PRESS) DoCyclePlaybackLayout();
       break;
+    case GLFW_KEY_TAB:
+      if (action == GLFW_PRESS) DoCycleVoice();
+      break;
     case GLFW_KEY_M:
       if (action == GLFW_PRESS) DoOpenMainMenu();
       break;
@@ -2364,96 +2643,101 @@ static int AuditionCb(const void* /*input*/, void* output,
     return paContinue;
   }
 
-  const uint16_t target       = g_disp_dac.load(std::memory_order_relaxed);
-  const uint32_t glide_ms     = g_glide_ms.load(std::memory_order_relaxed);
-  const int      dac_bits     = g_dac_bits.load(std::memory_order_relaxed);
-  const bool     trig         = g_disp_trig.load(std::memory_order_relaxed);
-  const float    volume       = g_audition_volume.load(std::memory_order_relaxed);
-  const float    attack_ms    = g_audition_attack_ms.load(std::memory_order_relaxed);
-  const float    release_ms   = g_audition_release_ms.load(std::memory_order_relaxed);
-  const float    pitch_offset = g_audition_pitch_semis.load(std::memory_order_relaxed);
+  const int   dac_bits     = g_dac_bits.load(std::memory_order_relaxed);
+  const float volume       = g_audition_volume.load(std::memory_order_relaxed);
+  const float attack_ms    = g_audition_attack_ms.load(std::memory_order_relaxed);
+  const float release_ms   = g_audition_release_ms.load(std::memory_order_relaxed);
+  const float pitch_offset = g_audition_pitch_semis.load(std::memory_order_relaxed);
 
-  // Edge-detect trig → env state transitions
-  if (trig && !g_audio_prev_trig)        g_audio_env_stage = EnvStage::Attack;
-  else if (!trig && g_audio_prev_trig)   g_audio_env_stage = EnvStage::Release;
-  g_audio_prev_trig = trig;
-
-  // Per-sample glide. The audio runs its own linear glide (rather than
-  // reading an engine-computed value once per buffer) so it can quantize
-  // every sample to the selected DAC grid — that's what makes a 12-bit
-  // glide audibly stepped and a 16-bit one smooth.
-  if (g_audio_cv < 0.0f) g_audio_cv = static_cast<float>(target);
-  if (target != g_audio_last_target) {
-    g_audio_last_target = target;
-    g_audio_glide_from  = g_audio_cv;
-    g_audio_glide_to    = static_cast<float>(target);
-    g_audio_glide_total = glide_ms * kAudioSampleRate / 1000u;
-    g_audio_glide_samp  = 0;
-  }
-  // Pitch-transpose changes invalidate the frequency cache.
-  if (pitch_offset != g_audio_last_pitch) {
-    g_audio_last_pitch = pitch_offset;
-    g_audio_cvq        = -1.0e9f;
-  }
+  // Pitch-transpose changes invalidate every voice's frequency cache.
+  const bool pitch_changed = (pitch_offset != g_audio_last_pitch);
+  g_audio_last_pitch = pitch_offset;
 
   const float atk_per_s = 1.0f / (attack_ms  * 0.001f * kAudioSampleRate);
   const float rel_per_s = 1.0f / (release_ms * 0.001f * kAudioSampleRate);
 
-  for (unsigned long i = 0; i < frames; ++i) {
-    // Advance the linear glide.
-    if (g_audio_glide_samp < g_audio_glide_total) {
-      const float t = static_cast<float>(g_audio_glide_samp) /
-                      static_cast<float>(g_audio_glide_total);
-      g_audio_cv = g_audio_glide_from +
-                   (g_audio_glide_to - g_audio_glide_from) * t;
-      ++g_audio_glide_samp;
-    } else {
-      g_audio_cv = g_audio_glide_to;
-    }
-    // Quantize the CV to the selected DAC grid (12-bit native units;
-    // 16-bit adds 4 fractional bits → 1/16-unit steps).
-    const float cvq = (dac_bits >= 16)
-        ? std::round(g_audio_cv * 16.0f) * 0.0625f
-        : std::round(g_audio_cv);
-    // Recompute frequency only when the quantized CV changes — keeps
-    // the per-sample pow() out of the hot path.
-    if (cvq != g_audio_cvq) {
-      g_audio_cvq = cvq;
-      const float midi = 24.0f + cvq / 68.0f + pitch_offset;
-      const float freq = 440.0f * std::pow(2.0f, (midi - 69.0f) / 12.0f);
-      g_audio_phase_inc = kTwoPi * freq / static_cast<float>(kAudioSampleRate);
-    }
-    const float phase_inc = g_audio_phase_inc;
-    switch (g_audio_env_stage) {
-      case EnvStage::Attack:
-        g_audio_env += atk_per_s;
-        if (g_audio_env >= 1.0f) {
-          g_audio_env       = 1.0f;
-          g_audio_env_stage = EnvStage::Sustain;
-        }
-        break;
-      case EnvStage::Sustain:
-        g_audio_env = 1.0f;
-        break;
-      case EnvStage::Release:
-        g_audio_env -= rel_per_s;
-        if (g_audio_env <= 0.0f) {
-          g_audio_env       = 0.0f;
-          g_audio_env_stage = EnvStage::Idle;
-        }
-        break;
-      case EnvStage::Idle:
-      default:
-        g_audio_env = 0.0f;
-        break;
-    }
+  // Per-buffer setup for each voice: env transitions + glide retarget.
+  for (int v = 0; v < seq::Sequencer::kVoiceCount; ++v) {
+    AudioVoice&    av       = g_audio_voices[v];
+    const uint16_t target   = g_voice_dac[v].load(std::memory_order_relaxed);
+    const uint32_t glide_ms = g_voice_glide_ms[v].load(std::memory_order_relaxed);
+    const bool     trig     = g_voice_trig[v].load(std::memory_order_relaxed);
 
-    const float s = std::sin(g_audio_phase) * g_audio_env * volume;
+    if (trig && !av.prev_trig)      av.env_stage = EnvStage::Attack;
+    else if (!trig && av.prev_trig) av.env_stage = EnvStage::Release;
+    av.prev_trig = trig;
+
+    if (av.cv < 0.0f) av.cv = static_cast<float>(target);
+    if (target != av.last_target) {
+      av.last_target = target;
+      av.glide_from  = av.cv;
+      av.glide_to    = static_cast<float>(target);
+      av.glide_total = glide_ms * kAudioSampleRate / 1000u;
+      av.glide_samp  = 0;
+    }
+    if (pitch_changed) av.cvq = -1.0e9f;
+  }
+
+  for (unsigned long i = 0; i < frames; ++i) {
+    float mix = 0.0f;
+    for (int v = 0; v < seq::Sequencer::kVoiceCount; ++v) {
+      AudioVoice& av = g_audio_voices[v];
+
+      // Per-sample linear glide (own glide rather than an engine value
+      // sampled once per buffer, so it can quantize every sample to the
+      // DAC grid — that's what makes a 12-bit glide audibly stepped).
+      if (av.glide_samp < av.glide_total) {
+        const float t = static_cast<float>(av.glide_samp) /
+                        static_cast<float>(av.glide_total);
+        av.cv = av.glide_from + (av.glide_to - av.glide_from) * t;
+        ++av.glide_samp;
+      } else {
+        av.cv = av.glide_to;
+      }
+      // Quantize to the selected DAC grid (12-bit native; 16-bit adds
+      // 4 fractional bits → 1/16-unit steps).
+      const float cvq = (dac_bits >= 16)
+          ? std::round(av.cv * 16.0f) * 0.0625f
+          : std::round(av.cv);
+      if (cvq != av.cvq) {
+        av.cvq = cvq;
+        const float midi = 24.0f + cvq / 68.0f + pitch_offset;
+        const float freq = 440.0f * std::pow(2.0f, (midi - 69.0f) / 12.0f);
+        av.phase_inc = kTwoPi * freq / static_cast<float>(kAudioSampleRate);
+      }
+      switch (av.env_stage) {
+        case EnvStage::Attack:
+          av.env += atk_per_s;
+          if (av.env >= 1.0f) { av.env = 1.0f; av.env_stage = EnvStage::Sustain; }
+          break;
+        case EnvStage::Sustain:
+          av.env = 1.0f;
+          break;
+        case EnvStage::Release:
+          av.env -= rel_per_s;
+          if (av.env <= 0.0f) { av.env = 0.0f; av.env_stage = EnvStage::Idle; }
+          break;
+        case EnvStage::Idle:
+        default:
+          av.env = 0.0f;
+          break;
+      }
+      // Muted voices still advance phase/env (so unmuting is seamless)
+      // but contribute nothing to the mix.
+      if (!g_voice_mute[v].load(std::memory_order_relaxed)) {
+        mix += std::sin(av.phase) * av.env;
+      }
+      av.phase += av.phase_inc;
+      if (av.phase >  kTwoPi) av.phase -= kTwoPi;
+      if (av.phase < -kTwoPi) av.phase += kTwoPi;
+    }
+    // Sum the voices and clamp — volume controls headroom (4 voices at
+    // full env sum to ±4 before the volume scale).
+    float s = mix * volume;
+    if (s >  1.0f) s =  1.0f;
+    if (s < -1.0f) s = -1.0f;
     out[2 * i + 0] = s;
     out[2 * i + 1] = s;
-    g_audio_phase += phase_inc;
-    if (g_audio_phase >  kTwoPi) g_audio_phase -= kTwoPi;
-    if (g_audio_phase < -kTwoPi) g_audio_phase += kTwoPi;
   }
   return paContinue;
 }
