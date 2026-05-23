@@ -23,6 +23,7 @@
 //   R         reset transport
 //   Esc / Q   quit
 
+#include "App.h"
 #include "Voice.h"
 #include "Sequencer.h"
 #include "Scales.h"
@@ -48,63 +49,17 @@
 namespace {
 
 // ============================================================
-//  Shared state
+//  Sim-only state — engine + display mirrors live in App.cpp.
 // ============================================================
-std::mutex             g_mutex;          // guards Sequencer + Menu items + scale buffer
-
-seq::Sequencer         g_sequencer;
-// Per-voice mirror of each Voice's params — the menu's working copy,
-// one entry per voice. g_active_voice is the voice the menu currently
-// edits and the active-voice playback views / audition follow.
-seq::VoiceParams       g_vparams[seq::Sequencer::kVoiceCount];
-std::atomic<int>       g_active_voice{0};
-seq::SequencerParams   g_sparams;
-
-// Quantizer scale buffer the host owns.
-uint16_t               g_scale[seq::kMaxScaleNotes] = {0};
-int                    g_scale_count    = 0;
-int                    g_scale_idx      = -1;
-int                    g_starting_note  = 12;
-int                    g_octaves        = 1;
-
-// Internal clock — the tempo + source now live in the engine
-// (SequencerParams). The host just drives the menu items below.
+// Sim request flags driven from the Hardware window + keyboard.
 std::atomic<bool>      g_manual_pulse_request{false};
 std::atomic<bool>      g_reset_request{false};
 std::atomic<bool>      g_app_quitting{false};
-
-// Display-only mirrors for ImGui rendering (read without holding the mutex).
-std::atomic<int>       g_disp_step{0};
-std::atomic<uint16_t>  g_disp_dac{0};     // step target CV (12-bit, 0..4095)
-std::atomic<bool>      g_disp_trig{false};
-std::atomic<uint32_t>  g_glide_ms{0};     // glide duration of the current step
-std::atomic<uint32_t>  g_clock_edge_ms{0};// last clock-edge time — pulse blink
-
-// "Armed" — transport is enabled but no step has fired yet, i.e. the
-// engine is waiting for the first clock edge. Set when the transport
-// flips on, cleared once a step advances. Drives the playback view's
-// "waiting for clock" overlay.
-std::atomic<bool>      g_armed{false};
-std::atomic<uint32_t>  g_arm_ms{0};       // host-ms when the transport armed
-
-// "VOICE n" overlay deadline — set when the active voice is cycled, so
-// the playback view flashes which voice is now selected.
-std::atomic<uint32_t>  g_voice_flash_until_ms{0};
 
 // Simulated DAC resolution — 12 (hardware-native) or 16 (sim-only, for
 // A/B-ing glide smoothness). The audition callback quantizes its
 // per-sample glide to this grid.
 std::atomic<int>       g_dac_bits{12};
-uint16_t               g_disp_cv[seq::kMaxSteps]      = {0};
-uint8_t                g_disp_trig_grid[seq::kMaxSteps] = {0};
-
-// Per-voice display snapshots — the scalars/arrays above mirror only
-// the active voice; these hold all voices for the all-voices layout.
-// Written by the clock thread under g_mutex.
-int      g_disp_step_all[seq::Sequencer::kVoiceCount] = {0};
-uint8_t  g_disp_trig_grid_all[seq::Sequencer::kVoiceCount][seq::kMaxSteps] = {{0}};
-
-seq::FakeOled          g_oled;
 
 // ============================================================
 //  Audition — desktop-only polyphonic synth
@@ -303,9 +258,9 @@ static void DoTapTempo();
 // OnPress wants to push the main view — go through this trampoline.
 static seq::View* MainView();
 
-// Milliseconds since the steady-clock epoch. Used by views that want
-// to animate (step pulse halo, trig flash, etc.).
-static uint32_t NowMs() {
+// Sim impl of App's NowMs() — milliseconds since the steady_clock
+// epoch. Firmware host provides its own impl from the Pico SDK.
+uint32_t NowMs() {
   return static_cast<uint32_t>(
       std::chrono::duration_cast<std::chrono::milliseconds>(
           std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -330,19 +285,6 @@ static bool g_state_loading = false;
 
 
 // ============================================================
-//  Scale rebuild
-// ============================================================
-static void RebuildScale_locked() {
-  if (g_scale_idx < 0 || g_scale_idx >= seq::kNumScales) g_scale_idx = 0;
-  g_scale_count = seq::BuildScale(seq::kScales[g_scale_idx],
-                                  g_starting_note + 12,
-                                  g_octaves, g_scale);
-  g_sparams.scale        = g_scale;
-  g_sparams.scale_length = g_scale_count;
-  g_sequencer.SetParams(g_sparams);
-}
-
-// ============================================================
 //  One-shot actions (audit 2a)
 // ============================================================
 // Called by the corresponding ActionItem when pressed in the menu. The
@@ -359,25 +301,6 @@ static void ActionRotateFwd(void* /*user*/) {
 }
 static void ActionRotateBack(void* /*user*/) {
   g_sequencer.voice(g_active_voice.load()).RotatePattern(-1);
-}
-
-// ============================================================
-//  Note-name helper — DAC → "C3" / "D#4" etc.
-// ============================================================
-// Matches the audition's pitch model: DAC 0 = MIDI 24 = C1, every 68
-// DAC units = 1 semitone. Used by the OLED PlaybackView, the engine
-// inspector's CV-bar labels, and the active-scale-notes panel.
-namespace {
-constexpr const char* kNoteNames[12] = {
-  "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
-};
-}  // namespace
-
-static void DacToNoteName(uint16_t dac, char* out, int cap) {
-  const int midi      = 24 + static_cast<int>(dac) / 68;
-  const int idx       = ((midi % 12) + 12) % 12;
-  const int octave    = (midi / 12) - 1;   // MIDI 24 = C1
-  std::snprintf(out, cap, "%s%d", kNoteNames[idx], octave);
 }
 
 // Tight proportional text rendering — advances by each glyph's actual
