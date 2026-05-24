@@ -628,18 +628,21 @@ class PlaybackView : public seq::View {
     oled.Text   (128 - w - 1, 1, b, false);
   }
 
-  // ---- Layout 0: 8x2 grid, note letter + trig per cell ----
+  // ---- Layout 0: step grid. 8x2 with note+trig per cell when steps<=16;
+  //               8x4 with just fill/outline+trig icon when steps>16. ----
   void DrawGrid(seq::FakeOled& oled) const {
     const int  step  = g_disp_step.load();
     const int  steps = g_steps_item ? g_steps_item->value() : 16;
+    const bool dense = (steps > 16);
 
     // Pulse-age comes from step_pulse_started_ms_, which is updated by
     // UpdateTrailAndScope() at top of Draw() on every step change.
     const uint32_t pulse_age = NowMs() - step_pulse_started_ms_;
 
-    constexpr int kCellW   = 16;
-    constexpr int kCellH   = 26;
-    constexpr int kGridTop = 11;
+    const int kCellW   = 16;
+    const int kCellH   = dense ? 11 : 26;
+    const int kGridTop = dense ? 18 : 11;
+    const int draw_max = dense ? seq::kMaxSteps : 16;
 
     auto cell_xy = [&](int i, int& cx, int& cy) {
       const int col = i % 8;
@@ -659,7 +662,7 @@ class PlaybackView : public seq::View {
       if (idx == step) continue;   // don't ghost under the playhead
       int x, y;
       cell_xy(idx, x, y);
-      const int leg = (t == 1) ? 3 : 2;   // older ghost = shorter ticks
+      const int leg = (t == 1) ? (dense ? 2 : 3) : (dense ? 1 : 2);
       for (int k = 0; k < leg; ++k) {
         oled.Px(x + k,              y,                  true);
         oled.Px(x,                  y + k,              true);
@@ -672,7 +675,7 @@ class PlaybackView : public seq::View {
       }
     }
 
-    for (int i = 0; i < seq::kMaxSteps; ++i) {
+    for (int i = 0; i < draw_max; ++i) {
       int x, y;
       cell_xy(i, x, y);
       const bool active = (i < steps);
@@ -688,13 +691,31 @@ class PlaybackView : public seq::View {
         // Pulse halo — expanding outline that fades in 150 ms after a
         // step change. Gives the playhead an "alive" feel.
         if (pulse_age < 150) {
-          const int outset = (pulse_age < 50) ? 2 :
-                             (pulse_age < 100) ? 1 : 0;
+          const int outset = dense
+              ? ((pulse_age < 75) ? 1 : 0)
+              : ((pulse_age < 50) ? 2 : (pulse_age < 100) ? 1 : 0);
           if (outset > 0) {
             oled.Rect(x - outset, y - outset,
                       kCellW + outset * 2, kCellH + outset * 2);
           }
         }
+      } else if (dense) {
+        // Sparse grid auto-outlines via the step's empty-cell behaviour
+        // (the playhead cell is filled). In the dense layout every active
+        // cell needs an explicit outline so the grid reads at all.
+        oled.Rect(x, y, kCellW, kCellH);
+      }
+
+      if (dense) {
+        // No room for the note letter. Trig icon centred vertically.
+        const int trig_x = x + (kCellW - 6) / 2;
+        const int trig_y = y + (kCellH - 8) / 2;
+        if (trig) {
+          icons::Draw(oled, icons::kTrig, trig_x, trig_y, !is_cur);
+        } else {
+          oled.Px(trig_x + 3, trig_y + 4, !is_cur);
+        }
+        continue;
       }
 
       char note_full[8];
@@ -1167,7 +1188,7 @@ void BuildMenu() {
   g_cv_reach_item     = new seq::NumericalItem("CV Reach",  4,  1,  24, 1);
   g_step_rate_item    = new seq::GridSelectItem(
       "Step rate", kStepRateNames, kStepRateCount, kStepRateDefault,
-      /*cols=*/3);
+      /*cols=*/4);
   g_clear_cv_item     = new seq::ActionItem(
       "Clear CV",   &ActionClearCv,       nullptr,
       /*confirm=*/true, "Clear all CVs?");

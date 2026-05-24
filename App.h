@@ -153,17 +153,22 @@ inline constexpr int          kVoiceCount        = seq::Sequencer::kVoiceCount;
 // Step rate options — each maps to a (divider, multiplier) pair the
 // engine reads. Internally / and x express the same period × div / mult
 // math; the menu shows the friendlier label.
+//
+// The prime divisors (/11 /7 /5 /3) are the generative-ambient lever:
+// voices on coprime divisions recombine over LCM(d_i) edges — e.g. four
+// voices on /3 /5 /7 /11 take LCM = 1155 master edges to realign.
 inline constexpr const char*  kStepRateNames[]   = {
-  "/8", "/4", "/2", "x1", "x2", "x3", "x4", "x6", "x8"
+  "/11", "/8", "/7", "/5", "/4", "/3", "/2",
+  "x1",
+  "x2", "x3", "x4", "x6", "x8"
 };
-inline constexpr int          kStepRateCount     = 9;
-inline constexpr int          kStepRateDefault   = 3;   // "x1"
+inline constexpr int          kStepRateCount     = 13;
+inline constexpr int          kStepRateDefault   = 7;   // "x1"
 struct StepRateMapping { int div; int mult; };
 inline constexpr StepRateMapping kStepRateMap[kStepRateCount] = {
-  {8, 1}, {4, 1}, {2, 1},        // /8 /4 /2
-  {1, 1},                         // x1 (default)
-  {1, 2}, {1, 3}, {1, 4},        // x2 x3 x4
-  {1, 6}, {1, 8},                // x6 x8 (triplet 16 / 32nd)
+  {11, 1}, {8, 1}, {7, 1}, {5, 1}, {4, 1}, {3, 1}, {2, 1},
+  {1, 1},                                  // x1 (default)
+  {1, 2}, {1, 3}, {1, 4}, {1, 6}, {1, 8},
 };
 
 // ============================================================

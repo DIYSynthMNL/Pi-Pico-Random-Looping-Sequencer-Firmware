@@ -292,9 +292,9 @@ void LoadStateLocked() {
       else if (!std::strcmp(sk, "euclid"))      vp.euclid_pulses    = i();
       else if (!std::strcmp(sk, "euclid_rot"))  vp.euclid_rotate    = i();
       else if (!std::strcmp(sk, "cv_lock"))
-        vp.cv_lock_mask = static_cast<uint16_t>(i());
+        vp.cv_lock_mask = static_cast<uint32_t>(std::strtoul(val, nullptr, 10));
       else if (!std::strcmp(sk, "trig_lock"))
-        vp.trig_lock_mask = static_cast<uint16_t>(i());
+        vp.trig_lock_mask = static_cast<uint32_t>(std::strtoul(val, nullptr, 10));
       else if (!std::strcmp(sk, "mute"))
         g_voice_mute[vidx].store(i() != 0);
       else if (!std::strcmp(sk, "cv_seq")) {
@@ -700,7 +700,8 @@ static void RenderInspectorWindow() {
       dl->AddRect(a, b, IM_COL32(120, 120, 120, 255));
     }
   }
-  ImGui::Dummy(ImVec2(8 * (cell + gap), 2 * (cell + gap) + 6));
+  ImGui::Dummy(ImVec2(8 * (cell + gap),
+                      ((seq::kMaxSteps + 7) / 8) * (cell + gap) + 6));
 
   // CV-per-step bar chart. Each bar height = cv_sequence[i]/4095, labels
   // below it show the note name (C3, D#4, etc.) — so you can read the

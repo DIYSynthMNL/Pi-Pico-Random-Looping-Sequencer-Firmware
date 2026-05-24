@@ -1,6 +1,7 @@
 // Menu.cpp — see Menu.h.
 
 #include "Menu.h"
+#include "Voice.h"            // for seq::kMaxSteps in StepLockEditView
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -681,7 +682,7 @@ void SingleSelectEditView::Draw(FakeOled& oled) const {
 // ============================================================
 void StepLockItem::Repr(char* out, int cap) const {
   int locked = 0;
-  for (int i = 0; i < 16; ++i) if (mask_ & (1u << i)) ++locked;
+  for (int i = 0; i < kMaxSteps; ++i) if (mask_ & (1u << i)) ++locked;
   std::snprintf(out, cap, "%s:%d", name_, locked);
 }
 
@@ -691,42 +692,47 @@ View* StepLockItem::OnPressInList(ViewStack& /*stack*/, MenuListView& list) {
 
 void StepLockEditView::OnRotate(int delta) {
   cursor_ += delta;
-  if (cursor_ < 0)   cursor_ = 0;
-  if (cursor_ > 15)  cursor_ = 15;
+  if (cursor_ < 0)              cursor_ = 0;
+  if (cursor_ > kMaxSteps - 1)  cursor_ = kMaxSteps - 1;
 }
 
 void StepLockEditView::OnPress() {
   // Toggle the lock at the cursor and commit live, so the parent menu's
   // commit callback syncs the new mask into the engine immediately.
-  draft_mask_ ^= static_cast<uint16_t>(1u << cursor_);
+  draft_mask_ ^= (1u << cursor_);
   item_->set_mask(draft_mask_);
   if (parent_) parent_->NotifyCommit();
 }
 
 void StepLockEditView::Draw(FakeOled& oled) const {
   oled.Clear();
-  DrawTitleBar(oled, item_->name());
+  // Title bar shows the cursor's step number on the right so users keep
+  // their bearings now that cells are too small for inline labels.
+  char title[24];
+  std::snprintf(title, sizeof(title), "%s  Step %d", item_->name(), cursor_ + 1);
+  DrawTitleBar(oled, title);
 
-  // 8x2 grid of step cells. Locked = filled; cursor = halo outline.
-  constexpr int kCellW = 16, kCellH = 23, kGridTop = 18;
-  for (int i = 0; i < 16; ++i) {
-    const int col = i % 8;
-    const int row = i / 8;
+  // 8x4 grid of step cells covering all kMaxSteps. Locked = filled;
+  // unlocked = outline. Cursor drawn last with a 1px halo on top of the
+  // grid so it stays visible regardless of fill state.
+  constexpr int kCols    = 8;
+  constexpr int kCellW   = 16;
+  constexpr int kCellH   = 11;
+  constexpr int kGridTop = 18;
+  for (int i = 0; i < kMaxSteps; ++i) {
+    const int col = i % kCols;
+    const int row = i / kCols;
     const int x   = col * kCellW;
     const int y   = kGridTop + row * kCellH;
     const bool locked = (draft_mask_ & (1u << i)) != 0;
-    const bool cur    = (i == cursor_);
-
     if (locked) oled.FillRect(x, y, kCellW, kCellH, true);
     else        oled.Rect(x, y, kCellW, kCellH);
-    if (cur)    oled.Rect(x - 2, y - 2, kCellW + 4, kCellH + 4);
-
-    // Step number 1..16, centred, inked opposite the cell fill.
-    char num[3];
-    std::snprintf(num, sizeof(num), "%d", i + 1);
-    const int nw = static_cast<int>(std::strlen(num)) * 6;
-    oled.Text(x + (kCellW - nw) / 2, y + (kCellH - 8) / 2, num, !locked);
   }
+  const int cur_col = cursor_ % kCols;
+  const int cur_row = cursor_ / kCols;
+  const int cx = cur_col * kCellW;
+  const int cy = kGridTop + cur_row * kCellH;
+  oled.Rect(cx - 1, cy - 1, kCellW + 2, kCellH + 2);
 }
 
 // ============================================================

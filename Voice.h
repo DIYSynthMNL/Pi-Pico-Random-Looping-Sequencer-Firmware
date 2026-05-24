@@ -23,7 +23,7 @@
 
 namespace seq {
 
-constexpr int      kMaxSteps        = 16;
+constexpr int      kMaxSteps        = 32;
 constexpr int      kMinSteps        = 2;
 constexpr int      kMaxOctaves      = 5;
 constexpr int      kMinOctaves      = 1;
@@ -32,6 +32,8 @@ constexpr uint32_t kDefaultClockMs    = 250;   // ≈ 240 BPM
 constexpr uint32_t kMinClockMsForTrig = 50;
 
 inline constexpr uint16_t kTuningCvSequence[kMaxSteps] = {
+  816, 1632, 816, 1632, 816, 1632, 816, 1632,
+  816, 1632, 816, 1632, 816, 1632, 816, 1632,
   816, 1632, 816, 1632, 816, 1632, 816, 1632,
   816, 1632, 816, 1632, 816, 1632, 816, 1632,
 };
@@ -95,8 +97,9 @@ struct VoiceParams {
   // frozen against that kind of random mutation: cv_lock_mask blocks
   // cv_change, trig_lock_mask blocks trig_change. Independent, so you
   // can anchor the melody while the rhythm drifts (or vice versa).
-  uint16_t cv_lock_mask   = 0;
-  uint16_t trig_lock_mask = 0;
+  // 32-bit so it covers all kMaxSteps.
+  uint32_t cv_lock_mask   = 0;
+  uint32_t trig_lock_mask = 0;
 };
 
 class Voice {

@@ -354,10 +354,10 @@ class GridSelectItem : public MenuItem {
   int                cols_;
 };
 
-// A 16-step binary mutation-lock map. Pressing the row opens a grid
-// editor (StepLockEditView) where each cell toggles whether that step
-// is frozen against random CV/trig mutation. Stored as a 16-bit mask,
-// bit i = step i locked.
+// A kMaxSteps-wide binary mutation-lock map. Pressing the row opens a
+// grid editor (StepLockEditView) where each cell toggles whether that
+// step is frozen against random CV/trig mutation. Stored as a 32-bit
+// mask, bit i = step i locked.
 class StepLockItem : public MenuItem {
  public:
   explicit StepLockItem(const char* name) : name_(name) {}
@@ -366,11 +366,11 @@ class StepLockItem : public MenuItem {
   MenuItemKind kind() const override { return MenuItemKind::GridSelect; }
   void  Repr(char* out, int cap) const override;
   View* OnPressInList(ViewStack& stack, MenuListView& list) override;
-  uint16_t mask() const { return mask_; }
-  void     set_mask(uint16_t m) { mask_ = m; }
+  uint32_t mask() const { return mask_; }
+  void     set_mask(uint32_t m) { mask_ = m; }
  private:
   const char* name_;
-  uint16_t    mask_ = 0;
+  uint32_t    mask_ = 0;
 };
 
 // A non-selectable divider row labelling a section of the list (e.g.
@@ -447,9 +447,10 @@ class GridSelectEditView : public View {
   int             draft_index_;
 };
 
-// 16-cell grid editor for a StepLockItem. Rotate moves the cursor over
-// the 8x2 step grid; press toggles the lock at the cursor and commits
-// live (so the parent menu's commit callback fires per toggle);
+// kMaxSteps-cell grid editor for a StepLockItem. Rotate moves the
+// cursor over the 8x4 step grid (auto-densifies vs the legacy 8x2 when
+// step count grows past 16); press toggles the lock at the cursor and
+// commits live (so the parent menu's commit callback fires per toggle);
 // long-press exits via the default View::OnLongPress.
 class StepLockEditView : public View {
  public:
@@ -461,7 +462,7 @@ class StepLockEditView : public View {
  private:
   StepLockItem* item_;
   MenuListView* parent_;
-  uint16_t      draft_mask_;
+  uint32_t      draft_mask_;
   int           cursor_ = 0;
 };
 
