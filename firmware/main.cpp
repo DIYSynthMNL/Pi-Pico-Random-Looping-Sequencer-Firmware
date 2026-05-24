@@ -1,7 +1,7 @@
 // firmware/main.cpp
-// Phase 6: first playable hardware UI.
+// Pico-SDK host entry point.
 //
-// Initialises the OLED + the 7 buttons, calls App::BuildMenu (which
+// Initialises the OLED + the 8 buttons, calls App::BuildMenu (which
 // constructs all the menu items, pushes the PlaybackView onto the
 // shared g_views, and runs an initial state-load), then drops into
 // the run loop:
@@ -13,8 +13,8 @@
 //
 // Pin assignment (all GPIOs on the Pico 2):
 //   I2C0     GPIO 4  → SDA          GPIO 5  → SCL    (SSD1306 at 0x3C)
-//   Buttons  GPIO 6..12              Up / Down / Click / Back / Play / Tap / Voice
-//   LED      Pico onboard            heartbeat
+//   Buttons  GPIO 6..13             Up / Down / Click / Back / Play / Tap / Voice / Random
+//   LED      Pico onboard           heartbeat
 //
 // External jacks (clock-in, digital-in, CV out, gates out) are not
 // wired yet — see firmware roadmap; they'll bind to seq::Sequencer's

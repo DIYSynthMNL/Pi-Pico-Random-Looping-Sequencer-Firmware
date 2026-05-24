@@ -1,72 +1,97 @@
 # Pi-Pico-Random-Looping-Sequencer-Firmware
 
-C++ firmware for the [Pi Pico Random Looping Sequencer](https://github.com/DIYSynthMNL/Pi-Pico-Random-Looping-Sequencer)
-Eurorack module. Host-agnostic engine + a macOS playground for development;
-a Pico-SDK host is planned (see "What's intentionally not here" below).
+C++ firmware for a new 4-voice polyphonic generative sequencer Eurorack
+module, built on a Raspberry Pi Pico 2 (RP2350). Despite the repo name,
+this is **not** a port of the MicroPython firmware in
+[Pi-Pico-Random-Looping-Sequencer](https://github.com/DIYSynthMNL/Pi-Pico-Random-Looping-Sequencer)'s
+`Software/` — it's a from-scratch engine for a new module that happens to
+share the spirit (random looping per-step CV/trig). The original
+MicroPython module remains its own thing.
 
-This is a rewrite of the MicroPython firmware that lives in the parent repo
-under `Software/`. The MicroPython version is still the running firmware on
-hardware today; this C++ tree is the path forward.
+The code runs on **two hosts** that share the same C++17 engine and App
+layer:
 
-## Quick build (macOS playground)
+- **`playground`** — a macOS sim (GLFW + Dear ImGui + PortAudio audition
+  synth). Develop without hardware.
+- **`firmware/`** — a Pico-SDK host that boots on a real Pico 2 driving
+  an SSD1306 OLED + 8 buttons over USB-C power.
 
-A native macOS playground that runs the same `rls::SequencerEngine` class that
-will (later) be linked into a Pico-SDK firmware host. No hardware required.
+## Engine features
 
-Built mirroring the pattern documented in the vault note `Quick Tips/Simulating
-module UI on macOS` and the reference implementation in
-`DIYSynthMNL/vcdo-daisy`. Differences from that reference:
+4-voice polyphony with independent per-voice state. Each voice has:
 
-- **No PortAudio.** The sequencer is logic-only; the note's adaptation table
-  says to replace audio with a `std::chrono` tick thread. That's what
-  `ClockThreadMain` does — sleeps to the next half-period at the configured
-  BPM and pulses the engine's `OnClockEdge`.
-- **6×8 bitmap font in `FakeOled.h`.** vcdo-daisy didn't need text on its
-  fake OLED (just a scope); a sequencer needs "STEP 05/16 BPM 60" so the
-  font is inlined here.
+- Per-step CV + trigger sequences (16 steps, but step count is variable)
+- Scale-quantised pitch from one of 46 scale presets, configurable octave
+  range and starting note
+- Per-step CV / trigger mutability locks (freeze individual steps)
+- Glide / portamento, euclidean rhythm, step direction
+  (Fwd/Rev/Pend/Rand), swing/shuffle, neighbour-weighted CV picking,
+  pattern rotate, and one-shot Randomize
 
-## Build
+Engine-wide: internal clock with tap tempo, or external clock-in (jack
+not wired yet — see "Hardware status" below).
+
+## Sim build (macOS)
 
 One-time:
 
 ```sh
-brew install glfw pkg-config
+brew install glfw portaudio pkg-config
 ```
 
-Then:
+Then from the repo root:
 
 ```sh
-cd Firmware
 make            # first run clones Dear ImGui v1.91.0 into ./imgui/
 ./playground
 # or
 make run
 ```
 
-## What you see
+The sim mirrors the pattern from the vault note `Quick Tips/Simulating
+module UI on macOS` and the reference implementation in
+`DIYSynthMNL/vcdo-daisy`. A `std::chrono` tick thread (`ClockThreadMain`)
+replaces the external Eurorack clock when the engine is in INT-clock
+mode; PortAudio drives the 4-voice audition synth so you can hear what
+the module would output.
+
+### Sim windows
 
 | Window | Contents |
 |---|---|
-| Sequencer Controls | Transport, BPM, scale combo, starting note, octaves, probabilities, modes |
-| Simulated OLED (128×64) | Header bar, status line, 16-step grid (two rows of 8 cells). Current step is filled; trigger-on cells are outlined; out-of-range cells are a single centre pixel. Status text below shows step / DAC / TRIG state |
+| Simulated OLED (128×64) | Header bar, body, status footer. PlaybackViews + menus render here exactly as on the firmware OLED. |
+| Encoder / buttons | On-screen mirrors of the 8 hardware buttons + encoder. |
+| Audition | Per-voice mute toggles (V1–V4) and master gain for the summed PortAudio output. |
+| Engine inspector | Live state dump (per-voice CV/trig, clock period, locks) for debugging. |
 
-## Keymap
+### Keymap (sim)
 
 | Key | Action |
 |---|---|
-| `S` | Toggle internal clock |
-| `G` | Manual clock pulse (works whether internal clock is running or not) |
-| `R` | Reset engine (clears CV/trig sequences to defaults, current step to 0) |
+| `←` / `→` | Encoder rotate (−1 / +1) |
+| `Space` | Encoder press (Click) |
+| `Backspace` | Encoder long-press (Back / cancel) |
+| `1`–`9` | Jump to numbered submenu (root list only) |
+| `P` | Play / stop |
+| `T` | Tap tempo |
+| `Tab` | Cycle active voice (V1 → V2 → V3 → V4) |
+| `V` | Cycle PlaybackView layout |
+| `M` | Open main menu |
+| `H` | Go home (back to PlaybackView) |
+| `X` | Randomize active voice |
+| `S` | Toggle clock source Ext ↔ Int |
+| `G` | Manual external-clock pulse |
+| `D` | Manual digital-in pulse |
+| `R` | Reset engine to defaults |
+| `A` | Toggle audition audio on/off |
 | `Esc` / `Q` | Quit |
-
-All other params are driven via ImGui widgets in the Controls window.
 
 ## Hardware
 
 The firmware targets a **Raspberry Pi Pico 2** (RP2350) driving:
 
 - an **SSD1306 OLED** (128×64, I²C, address `0x3C`) — the menu/UI display
-- **7 momentary switches** — menu navigation + fast actions
+- **8 momentary switches** — menu navigation + transport + per-voice actions
 
 ### Pinout
 
@@ -94,7 +119,8 @@ bus errors over longer runs, add external 4.7 kΩ pull-ups from SDA/SCL to
 3V3.
 
 External Eurorack jacks (clock in, digital in, CV out, gate out) are **not**
-wired by this firmware yet — see the roadmap in `firmware/main.cpp`.
+wired yet — see *Hardware status* below for the entry points each will
+hook into.
 
 ## Dev environment setup (macOS)
 
@@ -158,28 +184,54 @@ the `cmake` / `make` commands.
 
 ## Files
 
+Engine + shared App layer (portable C++17, linked by both hosts):
+
 | File | Purpose |
 |---|---|
-| `SequencerEngine.h`/`.cpp` | Host-agnostic engine. No `<machine>`, no GPIO, no `pico/stdlib.h`. Port of `Software/main.py` |
-| `Scales.h` | C++ port of `Software/lib/mcp4725_musical_scales.py` — 46 scale intervals + `BuildScale()` helper |
-| `FakeOled.h` | 128×64 monochrome buffer with line/rect/text primitives. 6×8 inline bitmap font |
-| `playground.cpp` | macOS host: GLFW + Dear ImGui window, clock thread, key handling, OLED render |
-| `Makefile` | macOS-only build recipe (clones ImGui on first run) |
+| `Voice.{h,cpp}` | One voice's full state — CV/trig sequences, scale, locks, glide, euclidean, swing, RNG, etc. `Voice::Randomize`, `RotatePattern`, `Tick`. |
+| `Sequencer.{h,cpp}` | Multi-voice orchestrator. Owns `kVoiceCount = 4` voices, internal clock generator with tap tempo, external-edge dispatch, transport. |
+| `Menu.{h,cpp}` | OLED menu framework — items, sections, edit views, render. Host-agnostic. |
+| `App.{h,cpp}` | Shared App layer between sim + firmware. Owns the engine instance, all menu items, the `BuildMenu` + `OnMenuCommit` wiring, `PlaybackView` (7 layouts), `AppMutex` / `AppLock` (std::mutex on sim, pico/mutex.h on firmware). |
+| `Scales.h` | 46 scale intervals + `BuildScale()` helper. |
+| `FakeOled.h` | 128×64 monochrome framebuffer with line/rect/text primitives + 6×8 inline bitmap font. Used directly by the sim; the firmware Ssd1306 driver consumes the same buffer. |
 
-## What's intentionally *not* here
+Sim host:
 
-- **CV / gate outputs.** The firmware drives the menu UI and engine; the
-  DAC + gate-output GPIO layer is the next phase. The engine already
-  exposes `voice(i).last_dac()` / `trig_active()` — the firmware host
-  just needs to write those to hardware each tick.
-- **External clock / digital-in jacks.** Same story — `Sequencer` already
-  has `OnClockEdge` / `OnDigitalEdge`; the firmware host hooks them to
-  GPIO IRQs once the front panel is wired.
-- **Flash-backed persistence.** Firmware `SaveStateLocked` /
-  `LoadStateLocked` are currently no-ops, so every cold boot starts from
-  defaults. The sim writes to a text file; the firmware version will use
-  the Pico's onboard flash sector.
+| File | Purpose |
+|---|---|
+| `playground.cpp` | GLFW + Dear ImGui window, clock thread, key handling, OLED window, audition audio via PortAudio. Provides App with `NowMs()` + file-backed `SaveStateLocked` / `LoadStateLocked`. |
+| `Makefile` | macOS-only build recipe (clones ImGui on first run). |
+
+Firmware host (`firmware/`):
+
+| File | Purpose |
+|---|---|
+| `main.cpp` | Pico-SDK init, I²C0 + button GPIO setup, run loop (poll buttons → dispatch `Do*` helpers → `Sequencer::Tick` → render `g_views` into the SSD1306 framebuffer). |
+| `Ssd1306.{h,cpp}` | Minimal I²C driver for SSD1306; pushes a 128×64 framebuffer per frame. |
+| `Buttons.{h,cpp}` | Software-debounced 8-button polling. |
+| `CMakeLists.txt` | Pico-SDK build; links App + engine sources from the repo root. |
+| `pico_sdk_import.cmake` | Canonical SDK import shim. |
+
+## Hardware status
+
+What the firmware drives today and what's still pending wiring:
+
+| Feature | Status |
+|---|---|
+| SSD1306 OLED over I²C0 | **Working** |
+| 8 buttons (Up/Down/Click/Back/Play/Tap/Voice/Random) | **Working** |
+| Engine + all UI from the sim | **Working** |
+| Onboard LED heartbeat | **Working** |
+| USB-CDC boot/debug logs | **Working** |
+| **CV outputs** (4× to a DAC over SPI; DAC8568 candidate) | Not wired. Engine exposes `voice(i).last_dac()`. |
+| **Gate / trigger outputs** (4× GPIO) | Not wired. Engine exposes `voice(i).trig_active()`. |
+| **External clock-in jack** | Not wired. `Sequencer::OnClockEdge` is the entry point. |
+| **Digital-in / reset jack** | Not wired. `Sequencer::OnDigitalEdge` is the entry point. |
+| **Flash-backed persistence** | `SaveStateLocked` / `LoadStateLocked` are no-ops on firmware. Sim uses a text file (`playground.state`); the firmware version will use the Pico's onboard flash sector. |
 
 ## Tested on
 
-macOS 25.3 (Darwin), Apple clang 17, glfw 3.4, Dear ImGui v1.91.0.
+- **Sim:** macOS 25.3 (Darwin), Apple clang 17, glfw 3.4, portaudio 19.7,
+  Dear ImGui v1.91.0.
+- **Firmware:** Raspberry Pi Pico 2 (RP2350), Pico SDK 2.2.0, ARM
+  toolchain `14_2_Rel1`, picotool 2.2.0-a4.
