@@ -235,3 +235,37 @@ What the firmware drives today and what's still pending wiring:
   Dear ImGui v1.91.0.
 - **Firmware:** Raspberry Pi Pico 2 (RP2350), Pico SDK 2.2.0, ARM
   toolchain `14_2_Rel1`, picotool 2.2.0-a4.
+
+## Contributing
+
+Bug reports, build problems, and PRs are welcome.
+
+**Filing an issue** — please include:
+
+- Which host hit the problem (sim or firmware-on-Pico-2).
+- For firmware: the relevant USB-CDC log output (`screen
+  /dev/cu.usbmodem* 115200`) — boot lines have `[BOOT]` tags and button
+  presses log `[BTN] …`, both of which usually pinpoint where things
+  went sideways.
+- For sim: macOS version + how you built (plain `make`, or something
+  custom).
+- Steps to reproduce. "Press X, see Y, expected Z" beats "doesn't work".
+
+**Scope** — this repo is *firmware* (engine + sim + Pico-SDK host) for a
+new polyphonic module. The hardware schematic / PCB for the *original*
+MicroPython single-voice module lives in
+[Pi-Pico-Random-Looping-Sequencer](https://github.com/DIYSynthMNL/Pi-Pico-Random-Looping-Sequencer);
+file hardware issues there. PCB/panel for *this* new poly module is
+still TBD.
+
+**Pull requests** — match surrounding style (2-space indent, `clang-format`
+not enforced but consistent with the existing tree). Keep changes
+focused; one logical change per PR. The engine is host-agnostic
+(`Voice`/`Sequencer`/`Menu`/`App`) — please don't pull `pico/stdlib.h`,
+GLFW, or PortAudio into those translation units; that boundary is what
+lets the sim and firmware share code.
+
+**License** — undecided. Until a `LICENSE` file lands in the repo, the
+code is all-rights-reserved by default. If you'd like to fork, build,
+or redistribute in the meantime, open an issue and we can figure it
+out.
