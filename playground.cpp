@@ -225,6 +225,7 @@ void SaveStateLocked() {
     std::fprintf(f, "v%d.mult=%d\n",       v, vp.clock_multiplier);
     std::fprintf(f, "v%d.cv_source=%d\n",  v, static_cast<int>(vp.cv_source));
     std::fprintf(f, "v%d.step_dir=%d\n",   v, static_cast<int>(vp.step_direction));
+    std::fprintf(f, "v%d.retrig=%d\n",     v, static_cast<int>(vp.retrigger_mode));
     std::fprintf(f, "v%d.glide=%d\n",      v, vp.glide_pct);
     std::fprintf(f, "v%d.euclid=%d\n",     v, vp.euclid_pulses);
     std::fprintf(f, "v%d.euclid_rot=%d\n", v, vp.euclid_rotate);
@@ -288,6 +289,8 @@ void LoadStateLocked() {
         vp.cv_source = static_cast<seq::CvSource>(i());
       else if (!std::strcmp(sk, "step_dir"))
         vp.step_direction = static_cast<seq::StepDirection>(i());
+      else if (!std::strcmp(sk, "retrig"))
+        vp.retrigger_mode = static_cast<seq::RetriggerMode>(i());
       else if (!std::strcmp(sk, "glide"))       vp.glide_pct        = i();
       else if (!std::strcmp(sk, "euclid"))      vp.euclid_pulses    = i();
       else if (!std::strcmp(sk, "euclid_rot"))  vp.euclid_rotate    = i();
@@ -1448,6 +1451,7 @@ int main() {
   delete g_rotate_fwd_item;  delete g_rotate_back_item;
   delete g_run_item;         delete g_cv_source_item;
   delete g_dig_in_item;      delete g_step_dir_item;
+  delete g_retrig_item;
   delete g_clock_src_item;   delete g_bpm_item;
   delete g_font_item;        delete g_glide_item;
   delete g_cv_reach_item;

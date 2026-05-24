@@ -141,6 +141,9 @@ inline constexpr int          kDigInModeCount    = 4;
 inline constexpr const char*  kStepDirNames[]    = { "Fwd", "Rev", "Pend", "Rand" };
 inline constexpr int          kStepDirCount      = 4;
 
+inline constexpr const char*  kRetriggerNames[]  = { "Kill", "Skip" };
+inline constexpr int          kRetriggerCount    = 2;
+
 inline constexpr const char*  kClockSrcNames[]   = { "Ext", "Int" };
 inline constexpr int          kClockSrcCount     = 2;
 
@@ -212,6 +215,7 @@ extern seq::ToggleItem*             g_run_item;
 extern seq::GridSelectItem*         g_cv_source_item;
 extern seq::GridSelectItem*         g_dig_in_item;
 extern seq::GridSelectItem*         g_step_dir_item;
+extern seq::GridSelectItem*         g_retrig_item;
 extern seq::GridSelectItem*         g_clock_src_item;
 extern seq::NumericalItem*          g_bpm_item;
 extern seq::GridSelectItem*         g_font_item;

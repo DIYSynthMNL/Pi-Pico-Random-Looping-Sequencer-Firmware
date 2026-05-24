@@ -56,6 +56,23 @@ enum class StepDirection : uint8_t {
   Random   = 3,
 };
 
+// What happens when a step fires while a previous trigger is still
+// gating (only possible once trig_length_pct can exceed 100% of the
+// clock period).
+//   KillRestart — re-arm the gate timer from now_ms; gate stays high
+//                 continuously while steps keep firing. Today's
+//                 implicit behaviour, arpeggio-shaped.
+//   Skip        — leave the gate timer alone. CV + playhead still
+//                 advance, but the trigger isn't refreshed. The gate
+//                 drops naturally at the original ticks_to_trigger_off_
+//                 and the *next* fire after that is the next "new
+//                 note." Produces silences proportional to gate
+//                 length — the cheap path to ambient density.
+enum class RetriggerMode : uint8_t {
+  KillRestart = 0,
+  Skip        = 1,
+};
+
 struct VoiceParams {
   int  number_of_steps    = 16;
   int  cv_change_pct      = 0;
@@ -80,6 +97,7 @@ struct VoiceParams {
 
   CvSource      cv_source      = CvSource::Normal;
   StepDirection step_direction = StepDirection::Forward;
+  RetriggerMode retrigger_mode = RetriggerMode::KillRestart;
 
   // Glide / portamento. 0 = off (CV jumps instantly on each step).
   // 1..100 = the fraction of the step period the output CV takes to

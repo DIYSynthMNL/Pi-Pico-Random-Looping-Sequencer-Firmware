@@ -99,6 +99,7 @@ seq::ToggleItem*             g_run_item          = nullptr;
 seq::GridSelectItem*         g_cv_source_item    = nullptr;
 seq::GridSelectItem*         g_dig_in_item       = nullptr;
 seq::GridSelectItem*         g_step_dir_item     = nullptr;
+seq::GridSelectItem*         g_retrig_item       = nullptr;
 seq::GridSelectItem*         g_clock_src_item    = nullptr;
 seq::NumericalItem*          g_bpm_item          = nullptr;
 seq::GridSelectItem*         g_font_item         = nullptr;
@@ -162,6 +163,7 @@ void LoadMenuItemsFromActiveVoice() {
   g_cv_reach_item   ->set_value(vp.cv_reach);
   g_cv_source_item  ->set_selected_index(static_cast<int>(vp.cv_source));
   g_step_dir_item   ->set_selected_index(static_cast<int>(vp.step_direction));
+  g_retrig_item     ->set_selected_index(static_cast<int>(vp.retrigger_mode));
   g_cv_lock_item    ->set_mask(vp.cv_lock_mask);
   g_trig_lock_item  ->set_mask(vp.trig_lock_mask);
   // Step rate is stored as (divider, multiplier) — reverse-map to the
@@ -198,6 +200,8 @@ void OnMenuCommit(void* /*user*/) {
       g_cv_source_item->selected_index());
   g_vparams[av].step_direction     = static_cast<seq::StepDirection>(
       g_step_dir_item->selected_index());
+  g_vparams[av].retrigger_mode     = static_cast<seq::RetriggerMode>(
+      g_retrig_item->selected_index());
   g_vparams[av].glide_pct          = g_glide_item->value();
   g_vparams[av].euclid_pulses      = g_euclid_item->value();
   g_vparams[av].euclid_rotate      = g_euclid_rot_item->value();
@@ -1176,7 +1180,11 @@ void BuildMenu() {
   });
   g_cv_prob_item      = new seq::NumericalItem("CVProb",    0,  0, 100, 5);
   g_trig_prob_item    = new seq::NumericalItem("TrigProb",  0,  0, 100, 5);
-  g_trig_length_item  = new seq::NumericalItem("TrgLngth%",50,  0, 100, 10);
+  // Max 800% = up to 8x the clock period. Combined with Retrig=Skip
+  // (Rhythm menu) and a long-release synth, this is the structural
+  // arpeggio->ambient lever. Step of 25 keeps the slider workable
+  // across 33 ticks.
+  g_trig_length_item  = new seq::NumericalItem("TrgLngth%",50,  0, 800, 25);
   g_steps_item        = new seq::NumericalItem("Steps",    16,
                                                seq::kMinSteps,
                                                seq::kMaxSteps, 1);
@@ -1213,6 +1221,13 @@ void BuildMenu() {
       "StepDir", kStepDirNames, kStepDirCount,
       static_cast<int>(seq::StepDirection::Forward),
       /*cols=*/2);
+  // Pairs with TrgLngth% > 100. Kill = arpeggio-shaped (today's
+  // behaviour); Skip = ambient-friendly (long gates absorb new
+  // triggers → silence proportional to gate length).
+  g_retrig_item       = new seq::GridSelectItem(
+      "Retrig", kRetriggerNames, kRetriggerCount,
+      static_cast<int>(seq::RetriggerMode::KillRestart),
+      /*cols=*/2);
   g_clock_src_item    = new seq::GridSelectItem(
       "Clock Src", kClockSrcNames, kClockSrcCount, 0, /*cols=*/2);
   g_bpm_item          = new seq::NumericalItem("BPM", 120, 20, 300, 1);
@@ -1248,7 +1263,7 @@ void BuildMenu() {
     &g_back_item,
     &g_global_header, g_swing_item,
     &g_voice_header,  g_euclid_item, g_euclid_rot_item,
-    g_trig_prob_item, g_trig_length_item, g_trig_lock_item,
+    g_trig_prob_item, g_trig_length_item, g_retrig_item, g_trig_lock_item,
   };
   g_actions_items = {
     &g_back_item,

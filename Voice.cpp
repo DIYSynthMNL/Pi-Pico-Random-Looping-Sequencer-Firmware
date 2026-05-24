@@ -255,7 +255,16 @@ bool Voice::Advance(uint32_t now_ms, uint32_t gate_ms,
   }
 
   trig_length_ms_ = (gate_basis * params_.trig_length_pct) / 100;
-  if (trigger_sequence_[next_step_] == 1) {
+  // Skip-retrigger mode: while a previous gate is still high, *don't*
+  // refresh the trigger. CV + playhead still advance above; the gate
+  // drops naturally at the original ticks_to_trigger_off_. The next
+  // fire after that point starts a new note. With trig_length_pct >
+  // 100 this produces silences proportional to gate length — the
+  // cheap path to ambient density.
+  const bool already_gating = trigger_active_;
+  const bool can_arm        = !already_gating ||
+                              params_.retrigger_mode == RetriggerMode::KillRestart;
+  if (trigger_sequence_[next_step_] == 1 && can_arm) {
     trigger_active_       = true;
     trigger_start_ticks_  = now_ms;
     ticks_to_trigger_off_ = now_ms + trig_length_ms_;
