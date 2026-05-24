@@ -100,6 +100,8 @@ seq::GridSelectItem*         g_cv_source_item    = nullptr;
 seq::GridSelectItem*         g_dig_in_item       = nullptr;
 seq::GridSelectItem*         g_step_dir_item     = nullptr;
 seq::GridSelectItem*         g_retrig_item       = nullptr;
+seq::NumericalItem*          g_fire_item         = nullptr;
+seq::NumericalItem*          g_density_item      = nullptr;
 seq::GridSelectItem*         g_clock_src_item    = nullptr;
 seq::NumericalItem*          g_bpm_item          = nullptr;
 seq::GridSelectItem*         g_font_item         = nullptr;
@@ -157,6 +159,7 @@ void LoadMenuItemsFromActiveVoice() {
   g_trig_prob_item  ->set_value(vp.trig_change_pct);
   g_trig_length_item->set_value(vp.trig_length_pct);
   g_steps_item      ->set_value(vp.number_of_steps);
+  g_fire_item       ->set_value(vp.fire_pct);
   g_glide_item      ->set_value(vp.glide_pct);
   g_euclid_item     ->set_value(vp.euclid_pulses);
   g_euclid_rot_item ->set_value(vp.euclid_rotate);
@@ -189,6 +192,7 @@ void OnMenuCommit(void* /*user*/) {
   g_vparams[av].trig_change_pct    = g_trig_prob_item->value();
   g_vparams[av].trig_length_pct    = g_trig_length_item->value();
   g_vparams[av].number_of_steps    = g_steps_item->value();
+  g_vparams[av].fire_pct           = g_fire_item->value();
   {
     const int rate_idx = g_step_rate_item->selected_index();
     const auto& m = kStepRateMap[
@@ -218,6 +222,7 @@ void OnMenuCommit(void* /*user*/) {
   g_sparams.digital_in_mode    = static_cast<seq::DigitalInMode>(
       g_dig_in_item->selected_index());
   g_sparams.swing_pct          = g_swing_item->value();
+  g_sparams.density_pct        = g_density_item->value();
   g_sparams.clock_internal     = (g_clock_src_item->selected_index() == 1);
   g_sparams.bpm                = g_bpm_item->value();
 
@@ -1238,6 +1243,14 @@ void BuildMenu() {
   g_euclid_rot_item   = new seq::NumericalItem("EuclRot", 0, 0,
                                                seq::kMaxSteps - 1, 1);
   g_swing_item        = new seq::NumericalItem("Swing%", 50, 0, 100, 1);
+  // Per-voice fire-time probability gate. Default 35 = ambient-corner
+  // density; users dial up to 100 for arpeggio character. Pairs with
+  // the global Density macro below.
+  g_fire_item         = new seq::NumericalItem("Fire",   35, 0, 100, 5);
+  // Global density macro. 100 = unity (each voice uses its own
+  // fire_pct unchanged); 0 = silent. One knob takes the whole patch
+  // from sparse to busy.
+  g_density_item      = new seq::NumericalItem("Density",100, 0, 100, 5);
   g_cv_lock_item      = new seq::StepLockItem("CV Lock");
   g_trig_lock_item    = new seq::StepLockItem("Trig Lock");
   g_font_item         = new seq::GridSelectItem(
@@ -1263,9 +1276,10 @@ void BuildMenu() {
   };
   g_rhythm_items = {
     &g_back_item,
-    &g_global_header, g_swing_item,
+    &g_global_header, g_swing_item, g_density_item,
     &g_voice_header,  g_euclid_item, g_euclid_rot_item,
-    g_trig_prob_item, g_trig_length_item, g_retrig_item, g_trig_lock_item,
+    g_trig_prob_item, g_fire_item, g_trig_length_item, g_retrig_item,
+    g_trig_lock_item,
   };
   g_actions_items = {
     &g_back_item,

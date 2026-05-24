@@ -206,7 +206,7 @@ void Voice::RandomlyChangeCurrentStepTrigger() {
   trigger_sequence_[next_step_] = static_cast<uint8_t>(coin(rng_));
 }
 
-bool Voice::Advance(uint32_t now_ms, uint32_t gate_ms,
+bool Voice::Advance(uint32_t now_ms, uint32_t gate_ms, int global_density_pct,
                     const uint16_t* scale, int scale_length) {
   int steps = params_.number_of_steps;
   if (steps < kMinSteps) steps = kMinSteps;
@@ -264,7 +264,15 @@ bool Voice::Advance(uint32_t now_ms, uint32_t gate_ms,
   const bool already_gating = trigger_active_;
   const bool can_arm        = !already_gating ||
                               params_.retrigger_mode == RetriggerMode::KillRestart;
-  if (trigger_sequence_[next_step_] == 1 && can_arm) {
+  // Fire-time density gate. Voice's own fire_pct multiplied with the
+  // global Sequencer density macro. A pattern with trig=1 only actually
+  // fires when this roll succeeds.
+  int density = global_density_pct;
+  if (density < 0)   density = 0;
+  if (density > 100) density = 100;
+  const int effective_fire_pct = (params_.fire_pct * density) / 100;
+  if (trigger_sequence_[next_step_] == 1 && can_arm &&
+      ProbabilityRoll(effective_fire_pct)) {
     trigger_active_       = true;
     trigger_start_ticks_  = now_ms;
     ticks_to_trigger_off_ = now_ms + trig_length_ms_;

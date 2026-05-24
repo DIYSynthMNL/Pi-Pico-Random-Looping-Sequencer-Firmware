@@ -91,6 +91,7 @@ void Sequencer::RequestAdvance(int i, uint32_t now_ms, uint32_t voice_period) {
   // cheap insurance).
   if (swing_pending_[i]) {
     voices_[i].Advance(swing_due_ms_[i], swing_period_[i],
+                       params_.density_pct,
                        params_.scale, params_.scale_length);
     swing_pending_[i] = false;
   }
@@ -107,6 +108,7 @@ void Sequencer::RequestAdvance(int i, uint32_t now_ms, uint32_t voice_period) {
   }
   if (delay == 0) {
     voices_[i].Advance(now_ms, voice_period,
+                       params_.density_pct,
                        params_.scale, params_.scale_length);
   } else {
     swing_pending_[i] = true;
@@ -136,6 +138,7 @@ void Sequencer::Tick(uint32_t now_ms) {
     // Fire a deferred (swung) off-beat advance that has come due.
     if (swing_pending_[i] && now_ms >= swing_due_ms_[i]) {
       voices_[i].Advance(swing_due_ms_[i], swing_period_[i],
+                         params_.density_pct,
                          params_.scale, params_.scale_length);
       swing_pending_[i] = false;
     }

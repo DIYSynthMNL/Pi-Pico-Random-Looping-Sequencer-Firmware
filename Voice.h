@@ -79,6 +79,15 @@ struct VoiceParams {
   int  trig_change_pct    = 0;
   int  trig_length_pct    = 50;
 
+  // Fire-time probability gate. A step with trigger_sequence_[i]==1
+  // *would* fire, but only does so when a roll against this percent
+  // succeeds. Compounds with the global Sequencer density_pct macro:
+  //   effective = (voice.fire_pct * global.density_pct) / 100
+  // 100 = always fire when the pattern says so (legacy behaviour).
+  // 35 = ~one in three pattern-triggers actually fire — the ambient
+  //      default. Marbles' bias / Pamela's probability per output.
+  int  fire_pct           = 35;
+
   // How far a CV mutation may move, in scale degrees. The new note is a
   // neighbour-weighted random walk from the current one — a triangular
   // delta in ±cv_reach, so small steps dominate and big leaps are rare.
@@ -161,10 +170,12 @@ class Voice {
   // says "this edge is yours." `now_ms` is the millisecond clock; `gate_ms`
   // is the current clock gate width (Sequencer's measurement, with the
   // kMinClockMsForTrig floor applied so the first/manual pulse still emits
-  // a visible gate). `scale` + `scale_length` are the shared quantizer
-  // scale, owned by Sequencer/host.
+  // a visible gate). `global_density_pct` is the Sequencer's master
+  // density macro (0..100), multiplied with voice.fire_pct at fire time.
+  // `scale` + `scale_length` are the shared quantizer scale, owned by
+  // Sequencer/host.
   // Returns true if a step actually fired.
-  bool Advance(uint32_t now_ms, uint32_t gate_ms,
+  bool Advance(uint32_t now_ms, uint32_t gate_ms, int global_density_pct,
                const uint16_t* scale, int scale_length);
 
   // Trigger-off timer. Sequencer calls this regularly. Returns true if the

@@ -39,6 +39,12 @@ struct SequencerParams {
   // magnitude = |swing-50|% of the step period; ±50 → half a step.
   int           swing_pct       = 50;
 
+  // Global density macro, 0..100. Multiplied with each voice's
+  // fire_pct at fire time → effective fire probability. Lets one knob
+  // take the whole patch from sparse to busy. 100 = unity (voices use
+  // their own fire_pct unchanged); 0 = silent.
+  int           density_pct     = 100;
+
   // Clock source. false = external — the Sequencer only advances on
   // OnClockEdge() calls from the clock jack. true = internal — the
   // Sequencer self-clocks at `bpm` (free-running: edges keep ticking

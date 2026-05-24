@@ -215,6 +215,7 @@ void SaveStateLocked() {
   std::fprintf(f, "dig_in_idx=%d\n",      g_dig_in_item     ? g_dig_in_item->selected_index() : 1);
   std::fprintf(f, "font_idx=%d\n",        g_font_item       ? g_font_item->selected_index() : 1);
   std::fprintf(f, "swing_pct=%d\n",       g_swing_item      ? g_swing_item->value() : 50);
+  std::fprintf(f, "density_pct=%d\n",     g_density_item    ? g_density_item->value() : 100);
   std::fprintf(f, "dac_bits=%d\n",        g_dac_bits.load());
   std::fprintf(f, "clock_src_idx=%d\n",   g_clock_src_item  ? g_clock_src_item->selected_index() : 0);
   std::fprintf(f, "bpm=%d\n",             g_bpm_item        ? g_bpm_item->value() : 120);
@@ -249,6 +250,7 @@ void SaveStateLocked() {
     std::fprintf(f, "v%d.cv_source=%d\n",  v, static_cast<int>(vp.cv_source));
     std::fprintf(f, "v%d.step_dir=%d\n",   v, static_cast<int>(vp.step_direction));
     std::fprintf(f, "v%d.retrig=%d\n",     v, static_cast<int>(vp.retrigger_mode));
+    std::fprintf(f, "v%d.fire=%d\n",       v, vp.fire_pct);
     std::fprintf(f, "v%d.glide=%d\n",      v, vp.glide_pct);
     std::fprintf(f, "v%d.euclid=%d\n",     v, vp.euclid_pulses);
     std::fprintf(f, "v%d.euclid_rot=%d\n", v, vp.euclid_rotate);
@@ -314,6 +316,7 @@ void LoadStateLocked() {
         vp.step_direction = static_cast<seq::StepDirection>(i());
       else if (!std::strcmp(sk, "retrig"))
         vp.retrigger_mode = static_cast<seq::RetriggerMode>(i());
+      else if (!std::strcmp(sk, "fire"))        vp.fire_pct         = i();
       else if (!std::strcmp(sk, "glide"))       vp.glide_pct        = i();
       else if (!std::strcmp(sk, "euclid"))      vp.euclid_pulses    = i();
       else if (!std::strcmp(sk, "euclid_rot"))  vp.euclid_rotate    = i();
@@ -347,6 +350,7 @@ void LoadStateLocked() {
     else if (!std::strcmp(key, "dig_in_idx"))   { if (g_dig_in_item) g_dig_in_item->set_selected_index(i()); }
     else if (!std::strcmp(key, "font_idx"))     { if (g_font_item) g_font_item->set_selected_index(i()); }
     else if (!std::strcmp(key, "swing_pct"))    { if (g_swing_item) g_swing_item->set_value(i()); }
+    else if (!std::strcmp(key, "density_pct"))  { if (g_density_item) g_density_item->set_value(i()); }
     else if (!std::strcmp(key, "dac_bits"))     { g_dac_bits.store(i() == 16 ? 16 : 12); }
     else if (!std::strcmp(key, "clock_src_idx")){ if (g_clock_src_item) g_clock_src_item->set_selected_index(i()); }
     else if (!std::strcmp(key, "bpm"))          { if (g_bpm_item) g_bpm_item->set_value(i()); }
@@ -922,7 +926,7 @@ static void RenderParamsWindow() {
   int  cv_prob, trig_prob, trig_len, steps, octs, start_note, step_rate_idx;
   bool play_on;
   int  cv_source_idx, dig_in_idx, scale_idx, glide, euclid, euclid_rot, swing;
-  int  cv_reach;
+  int  cv_reach, fire, density;
   {
     AppLock lk(g_mutex);
     play_on       = g_run_item->value();
@@ -941,6 +945,8 @@ static void RenderParamsWindow() {
     euclid        = g_euclid_item->value();
     euclid_rot    = g_euclid_rot_item->value();
     swing         = g_swing_item->value();
+    fire          = g_fire_item->value();
+    density       = g_density_item->value();
   }
 
   // ---- Big PLAY/STOP banner at the top ----
@@ -1023,8 +1029,10 @@ static void RenderParamsWindow() {
   changed |= ImGui::SliderInt("Euclid pulses", &euclid,     0, seq::kMaxSteps);
   changed |= ImGui::SliderInt("Euclid rotate", &euclid_rot, 0, seq::kMaxSteps - 1);
   changed |= ImGui::SliderInt("Swing %",       &swing,      0, 100);
+  changed |= ImGui::SliderInt("Density %",     &density,    0, 100);
+  changed |= ImGui::SliderInt("Fire %",        &fire,       0, 100);
   changed |= ImGui::SliderInt("Trig change %", &trig_prob,  0, 100);
-  changed |= ImGui::SliderInt("Trig length %", &trig_len,   0, 100);
+  changed |= ImGui::SliderInt("Gate (x100)",   &trig_len,   0, 800);
 
   ImGui::SeparatorText("Settings");
   if (ImGui::BeginCombo("CV source", kCvSourceNames[cv_source_idx])) {
@@ -1080,6 +1088,8 @@ static void RenderParamsWindow() {
     g_cv_source_item ->set_selected_index(cv_source_idx);
     g_dig_in_item    ->set_selected_index(dig_in_idx);
     g_swing_item     ->set_value(swing);
+    g_fire_item      ->set_value(fire);
+    g_density_item   ->set_value(density);
     OnMenuCommit(nullptr);
   }
 
@@ -1495,5 +1505,6 @@ int main() {
   delete g_euclid_item;      delete g_euclid_rot_item;
   delete g_swing_item;       delete g_cv_lock_item;
   delete g_trig_lock_item;
+  delete g_fire_item;        delete g_density_item;
   return 0;
 }

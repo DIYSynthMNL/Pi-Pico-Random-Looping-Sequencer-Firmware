@@ -216,6 +216,8 @@ extern seq::GridSelectItem*         g_cv_source_item;
 extern seq::GridSelectItem*         g_dig_in_item;
 extern seq::GridSelectItem*         g_step_dir_item;
 extern seq::GridSelectItem*         g_retrig_item;
+extern seq::NumericalItem*          g_fire_item;
+extern seq::NumericalItem*          g_density_item;
 extern seq::GridSelectItem*         g_clock_src_item;
 extern seq::NumericalItem*          g_bpm_item;
 extern seq::GridSelectItem*         g_font_item;
