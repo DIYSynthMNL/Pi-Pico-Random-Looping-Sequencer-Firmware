@@ -1180,11 +1180,13 @@ void BuildMenu() {
   });
   g_cv_prob_item      = new seq::NumericalItem("CVProb",    0,  0, 100, 5);
   g_trig_prob_item    = new seq::NumericalItem("TrigProb",  0,  0, 100, 5);
-  // Max 800% = up to 8x the clock period. Combined with Retrig=Skip
+  // Internally still % of clock period (0-800 = 0x..8x). Displayed as
+  // a fractional multiplier so values above 1.0x read sensibly — 400
+  // shows as "4.00x" instead of "400%". Combined with Retrig=Skip
   // (Rhythm menu) and a long-release synth, this is the structural
-  // arpeggio->ambient lever. Step of 25 keeps the slider workable
-  // across 33 ticks.
-  g_trig_length_item  = new seq::NumericalItem("TrgLngth%",50,  0, 800, 25);
+  // arpeggio->ambient lever.
+  g_trig_length_item  = new seq::NumericalItem("Gate",    50,  0, 800, 25);
+  g_trig_length_item->set_display(/*divisor=*/100, /*decimals=*/2, "x");
   g_steps_item        = new seq::NumericalItem("Steps",    16,
                                                seq::kMinSteps,
                                                seq::kMaxSteps, 1);

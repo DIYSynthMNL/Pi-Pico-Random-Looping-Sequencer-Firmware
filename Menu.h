@@ -198,9 +198,27 @@ class NumericalItem : public MenuItem {
   int  max_val() const { return max_; }
   int  step()    const { return step_; }
 
+  // Optional display format: render `value / divisor` with `decimals`
+  // digits after the point, followed by `suffix`. e.g.
+  //   set_display(100, 2, "x") → 400 reads as "4.00x"
+  //   set_display(0,   0, "%") → 50 reads as "50%" (raw int + suffix)
+  // Default (divisor=0) → raw integer, no suffix. Used by `Repr` and by
+  // `NumericalEditView::Draw`'s big-value display.
+  void set_display(int divisor, int decimals, const char* suffix) {
+    display_divisor_  = divisor;
+    display_decimals_ = decimals;
+    display_suffix_   = suffix;
+  }
+  // Render value v under this item's display format into `out`. Used by
+  // both Repr (row text) and the edit view (big centred value).
+  void format_value(char* out, int cap, int v) const;
+
  private:
   const char* name_;
   int value_, min_, max_, step_;
+  int         display_divisor_  = 0;
+  int         display_decimals_ = 0;
+  const char* display_suffix_   = nullptr;
 };
 
 // Pushes a child MenuListView on press. Used to build hierarchical menus

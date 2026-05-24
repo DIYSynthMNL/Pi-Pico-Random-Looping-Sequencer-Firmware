@@ -312,8 +312,30 @@ View* ToggleItem::OnPressInList(ViewStack& /*stack*/,
 // ============================================================
 //  NumericalItem
 // ============================================================
+void NumericalItem::format_value(char* out, int cap, int v) const {
+  const char* suffix = display_suffix_ ? display_suffix_ : "";
+  if (display_divisor_ <= 1) {
+    std::snprintf(out, cap, "%d%s", v, suffix);
+    return;
+  }
+  const int whole = v / display_divisor_;
+  int       rem   = v - whole * display_divisor_;
+  if (rem < 0) rem = -rem;
+  if (display_decimals_ <= 0) {
+    std::snprintf(out, cap, "%d%s", whole, suffix);
+  } else if (display_decimals_ == 1) {
+    std::snprintf(out, cap, "%d.%d%s", whole,
+                  (rem * 10) / display_divisor_, suffix);
+  } else {
+    std::snprintf(out, cap, "%d.%02d%s", whole,
+                  (rem * 100) / display_divisor_, suffix);
+  }
+}
+
 void NumericalItem::Repr(char* out, int cap) const {
-  std::snprintf(out, cap, "%s:%d", name_, value_);
+  char vbuf[24];
+  format_value(vbuf, sizeof(vbuf), value_);
+  std::snprintf(out, cap, "%s:%s", name_, vbuf);
 }
 
 // ============================================================
@@ -545,8 +567,8 @@ void NumericalEditView::Draw(FakeOled& oled) const {
   oled.Clear();
   DrawTitleBar(oled, item_->name());
 
-  char val_str[12];
-  std::snprintf(val_str, sizeof(val_str), "%d", draft_);
+  char val_str[16];
+  item_->format_value(val_str, sizeof(val_str), draft_);
   const int val_w = static_cast<int>(std::strlen(val_str)) * 6;
   const int val_x = (128 - val_w) / 2;
   oled.Text(val_x, 18, val_str);
