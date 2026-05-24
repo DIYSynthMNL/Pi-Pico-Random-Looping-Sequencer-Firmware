@@ -71,10 +71,33 @@ constexpr int   kAudioSampleRate = 48000;
 constexpr float kTwoPi           = 6.28318530717958647692f;
 
 std::atomic<bool>  g_audition_enabled{false};
-std::atomic<float> g_audition_volume{0.25f};
-std::atomic<float> g_audition_attack_ms{8.0f};
-std::atomic<float> g_audition_release_ms{300.0f};
+// Defaults are a "Pad" patch: long attack, long release, modest volume.
+// The arpeggio-shaped pluck patch is one click away (Patches: Pluck
+// button in the Audition window). Reason: the engine itself ships in
+// the ambient corner; you have to actively dial in arpeggio character,
+// which is the right direction for a generative-ambient module.
+std::atomic<float> g_audition_volume{0.18f};
+std::atomic<float> g_audition_attack_ms{800.0f};
+std::atomic<float> g_audition_release_ms{4000.0f};
 std::atomic<float> g_audition_pitch_semis{0.0f};  // global transpose, ±48 semitones
+
+struct AuditionPreset {
+  const char* name;
+  float       attack_ms;
+  float       release_ms;
+  float       volume;
+};
+// Three patches — three points on the percussive↔ambient axis. Pad is
+// the default (loaded above). Drone is for set-and-forget ambient beds
+// where you want the gate→release tail to overlap several subsequent
+// notes from the same voice (paired with TrgLngth% > 100 + Retrig=Skip).
+constexpr AuditionPreset kAuditionPresets[] = {
+  { "Pluck",   8.0f,    300.0f, 0.25f },
+  { "Pad",     800.0f,  4000.0f, 0.18f },
+  { "Drone",   2000.0f, 8000.0f, 0.12f },
+};
+constexpr int kAuditionPresetCount =
+    sizeof(kAuditionPresets) / sizeof(kAuditionPresets[0]);
 
 enum class EnvStage : uint8_t { Idle, Attack, Sustain, Release };
 
@@ -602,9 +625,23 @@ static void RenderSimWindow() {
   ImGui::SameLine();
   if (ImGui::Button("0##pitch_reset")) g_audition_pitch_semis.store(0.0f);
   float atk = g_audition_attack_ms.load();
-  if (ImGui::SliderFloat("Attack ms",     &atk,   1.0f,  500.0f,  "%.0f")) g_audition_attack_ms.store(atk);
+  if (ImGui::SliderFloat("Attack ms",     &atk,   1.0f, 3000.0f,  "%.0f")) g_audition_attack_ms.store(atk);
   float rel = g_audition_release_ms.load();
-  if (ImGui::SliderFloat("Release ms",    &rel,  10.0f, 3000.0f,  "%.0f")) g_audition_release_ms.store(rel);
+  if (ImGui::SliderFloat("Release ms",    &rel,  10.0f, 9000.0f,  "%.0f")) g_audition_release_ms.store(rel);
+
+  // Patch presets — snap the sliders to a known character. The patch
+  // selection itself isn't persisted; the slider values are.
+  ImGui::TextUnformatted("Patches:");
+  for (int i = 0; i < kAuditionPresetCount; ++i) {
+    if (i > 0) ImGui::SameLine();
+    char btn[16];
+    std::snprintf(btn, sizeof(btn), "%s##patch", kAuditionPresets[i].name);
+    if (ImGui::Button(btn)) {
+      g_audition_attack_ms .store(kAuditionPresets[i].attack_ms);
+      g_audition_release_ms.store(kAuditionPresets[i].release_ms);
+      g_audition_volume    .store(kAuditionPresets[i].volume);
+    }
+  }
 
   ImGui::SeparatorText("DAC resolution (sim only)");
   ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f),
