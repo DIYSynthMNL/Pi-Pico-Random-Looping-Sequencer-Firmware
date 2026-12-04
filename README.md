@@ -86,6 +86,24 @@ the module would output.
 | `A` | Toggle audition audio on/off |
 | `Esc` / `Q` | Quit |
 
+## Browser build (WebAssembly)
+
+A third host, `web/main.cpp`, compiles the same engine and App layer to
+WebAssembly with Emscripten. It mirrors the firmware's run loop: the page
+calls `seq_tick()` every few milliseconds and `seq_draw()` once per frame,
+paints the 128x64 framebuffer onto a canvas, sends the eight buttons
+through `seq_button()`, and voices the four CV/gate outputs in Web Audio.
+It boots on the internal clock with every voice randomized, since a
+browser has no clock jack and no saved state.
+
+```sh
+brew install emscripten
+make -C web            # web/dist/sequencer.mjs + sequencer.wasm
+make -C web install    # copies both into the portfolio site
+```
+
+It runs on [neoreca.dev](https://neoreca.dev/electronics/pi-pico-random-looping-sequencer#try-the-next-module).
+
 ## Hardware
 
 The firmware targets a **Raspberry Pi Pico 2** (RP2350) driving:
