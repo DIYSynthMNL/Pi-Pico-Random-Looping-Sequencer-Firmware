@@ -294,6 +294,8 @@ void MainMenuJumpTo(int idx);
 // ============================================================
 // Hosts call these from their button / keyboard / ImGui handlers.
 void DoEncoderRotate(int delta);
+// The Up / Down buttons (+1 / -1): up on the screen in lists, a bigger value in editors.
+void DoUpDown(int up);
 void DoEncoderPress();
 void DoEncoderLongPress();
 

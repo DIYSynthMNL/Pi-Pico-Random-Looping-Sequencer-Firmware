@@ -93,8 +93,8 @@ EMSCRIPTEN_KEEPALIVE const uint8_t* seq_oled() { return g_oled.buf; }
 
 EMSCRIPTEN_KEEPALIVE void seq_button(int id) {
   switch (id) {
-    case kUp:     DoEncoderRotate(+1);  break;
-    case kDown:   DoEncoderRotate(-1);  break;
+    case kUp:     DoUpDown(+1);  break;
+    case kDown:   DoUpDown(-1);  break;
     case kClick:  DoEncoderPress();     break;
     case kBack:   DoEncoderLongPress(); break;
     case kPlay:   DoTogglePlay();       break;

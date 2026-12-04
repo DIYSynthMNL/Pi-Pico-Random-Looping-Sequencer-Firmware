@@ -494,6 +494,9 @@ class PlaybackView : public seq::View {
   // = next layout, negative = previous. (Long-press used to do this,
   // but Rex's encoder model assigns long-press to "back" — and the
   // root has nowhere to back out to.)
+  // Up = next layout, as before Up/Down became view-aware.
+  int UpDelta() const override { return +1; }
+
   void OnRotate(int delta) override {
     if (delta > 0) CycleLayout(/*forward=*/true);
     else if (delta < 0) CycleLayout(/*forward=*/false);
@@ -1351,6 +1354,10 @@ void MainMenuJumpTo(int idx)   { g_main_view.JumpTo(idx); }
 void DoEncoderRotate(int delta) {
   AppLock lk(g_mutex);
   g_views.OnRotate(delta);
+}
+void DoUpDown(int up) {
+  AppLock lk(g_mutex);
+  g_views.OnUpDown(up);
 }
 void DoEncoderPress() {
   AppLock lk(g_mutex);

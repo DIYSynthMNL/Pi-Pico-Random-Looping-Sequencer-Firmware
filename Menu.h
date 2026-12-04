@@ -42,6 +42,10 @@ class View {
   // Encoder events. Defaults are no-ops so subclasses only override what
   // they care about.
   virtual void OnRotate(int /*delta*/) {}
+  // The rotate delta the Up button sends. Lists and grids count down the
+  // screen, so Up steps back (-1) and moves the cursor up; value editors
+  // override it to +1 so Up makes the number bigger.
+  virtual int UpDelta() const { return -1; }
   virtual void OnPress()               {}
   virtual void OnLongPress();   // default: pop self if poppable
   void set_stack(ViewStack* s) { stack_ = s; }
@@ -69,6 +73,8 @@ class ViewStack {
   // kTransitionMs window, then settles into a plain top()->Draw.
   void Draw(FakeOled& oled);
   void OnRotate(int delta)        { if (View* v = top()) v->OnRotate(delta); }
+  // The Up / Down buttons: a rotate in the direction the top view reads as up.
+  void OnUpDown(int up)           { if (View* v = top()) v->OnRotate(up > 0 ? v->UpDelta() : -v->UpDelta()); }
   void OnPress()                  { if (View* v = top()) v->OnPress(); }
   void OnLongPress()              { if (View* v = top()) v->OnLongPress(); }
 
@@ -420,6 +426,7 @@ class NumericalEditView : public View {
       : item_(item), parent_(parent), draft_(item->value()) {}
   void Draw(FakeOled& oled) const override;
   void OnRotate(int delta) override;
+  int  UpDelta() const override { return +1; }   // Up raises the value
   void OnPress() override;       // commit draft, pop
   // OnLongPress inherits default (pop without committing) — audit 3b.
  private:

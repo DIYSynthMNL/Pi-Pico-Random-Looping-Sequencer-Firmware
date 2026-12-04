@@ -84,8 +84,8 @@ static void DoTapTempo() {
 static void OnButton(Buttons::Id id) {
   LOG("BTN", "%s", (id < Buttons::Count) ? kButtonName[id] : "?");
   switch (id) {
-    case Buttons::Up:    DoEncoderRotate(+1);  break;
-    case Buttons::Down:  DoEncoderRotate(-1);  break;
+    case Buttons::Up:    DoUpDown(+1);  break;
+    case Buttons::Down:  DoUpDown(-1);  break;
     case Buttons::Click: DoEncoderPress();     break;
     case Buttons::Back:  DoEncoderLongPress(); break;
     case Buttons::Play:  DoTogglePlay();       break;

@@ -8,7 +8,7 @@
 // mirrors the sim's keyboard shortcuts so the menu UX feels the same
 // on hardware as on macOS:
 //
-//   Up  / Down   encoder rotate ±1
+//   Up  / Down   DoUpDown(±1): up the screen in lists, bigger in value editors
 //   Click        encoder press
 //   Back         long-press (back / cancel)
 //   Play         transport toggle
